@@ -460,6 +460,21 @@ _MIGRATIONS_SQL = dedent(
         queued_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS embed_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    -- Section projection of every page body (see sections.py). Rebuilt inside
+    -- the same transaction as every body write via service._sync_sections.
+    -- NOT the source of truth — pages.body is — but enforced: every body write
+    -- must leave this table in sync with a fresh parse of the body.
+    CREATE TABLE IF NOT EXISTS sections (
+        id         INTEGER PRIMARY KEY,
+        page_id    INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+        ordinal    INTEGER NOT NULL,       -- 0-based position in the body
+        section_id TEXT NOT NULL,          -- slugified heading; server-deduped ('summary','summary-2')
+        heading    TEXT,                   -- NULL for the intro block
+        body       TEXT NOT NULL,          -- section content WITHOUT the heading line
+        char_count INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sections_page ON sections(page_id, ordinal);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sections_page_sid ON sections(page_id, section_id);
     """
 )
 
@@ -468,7 +483,7 @@ _REQUIRED_OBJECTS = {
         "change_seq", "page_types", "source_types", "link_rels", "pages",
         "slug_aliases", "tags", "page_tags", "links", "revisions",
         "tombstones", "media", "pages_fts", "corrections",
-        "page_chunks", "embed_queue", "embed_config",
+        "page_chunks", "embed_queue", "embed_config", "sections",
     },
     "index": {
         "idx_pages_type", "idx_pages_status", "idx_pages_updated",
@@ -478,6 +493,7 @@ _REQUIRED_OBJECTS = {
         "idx_links_target", "idx_slug_aliases_page", "idx_tombstones_seq",
         "idx_media_page", "idx_media_sha", "idx_corrections_status",
         "idx_page_chunks_page",
+        "idx_sections_page", "idx_sections_page_sid",
     },
     "trigger": {
         "pages_slug_guard", "pages_slug_guard_upd", "alias_slug_guard",

@@ -93,6 +93,28 @@ def parse_sections(body: str) -> list[dict]:
     return sections
 
 
+def assign_ids(parsed: list[dict]) -> list[dict]:
+    """Return parsed sections with server-authoritative, collision-free ids.
+
+    The slugified heading of a section is its identity when editing, so two
+    identical headings (``## Summary`` appearing twice) would otherwise make
+    ``update_section`` ambiguous — first-match-wins is a silent wrong-target
+    edit. This assigns ``summary``, ``summary-2``, … in ordinal order so ids
+    are unique per page and deterministic across re-parses of identical
+    content. Returns a new list; the input is not mutated.
+    """
+    counts: dict[str, int] = {}
+    out: list[dict] = []
+    for section in parsed:
+        sid = section["id"]
+        n = counts.get(sid, 0) + 1
+        counts[sid] = n
+        if n > 1:
+            sid = f"{sid}-{n}"
+        out.append({**section, "id": sid})
+    return out
+
+
 def replace_section(body: str, section_id: str, new_content: str) -> str:
     """Return a new body with the matching section's content replaced.
 
