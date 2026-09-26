@@ -1299,6 +1299,8 @@ def update_section(
     slug: str,
     section_id: str,
     content: str,
+    heading: str | None = None,
+    create_missing: bool = False,
     changed_by: str | None = None,
     client: str | None = None,
 ) -> dict:
@@ -1310,10 +1312,17 @@ def update_section(
     original heading line is preserved verbatim; only the lines between
     this heading and the next (or EOF) change.
 
+    With ``create_missing=True`` and a ``heading`` string, a section id not
+    found on the page is APPENDED as a new ``## heading`` section instead of
+    erroring — the agent-facing way to grow a page without a whole-body
+    rewrite. The id must still match :func:`sections.slugify` of the heading
+    (server checks, so 'What's New' must be passed as ``what-s-new``).
+
     Raises:
       NotFoundError: page does not exist.
-      ValidationError: section id is not present on the page, or
-        ``content`` is ``None``.
+      ValidationError: section id is not present on the page (and
+        ``create_missing`` is false), ``content`` is ``None``, or
+        ``create_missing`` was given without a matching ``heading``.
     """
     if content is None:
         raise ValidationError(
@@ -1328,12 +1337,31 @@ def update_section(
     try:
         new_body = sections.replace_section(page["body"], section_id, content)
     except KeyError:
-        valid = [s["id"] for s in sections.parse_sections(page["body"])]
-        raise ValidationError(
-            f"section {section_id!r} not found in page {slug!r}; "
-            f"valid section ids: {valid}",
-            details={"section_id": section_id, "valid_section_ids": valid},
-        )
+        if not (create_missing and heading):
+            valid = [s["id"] for s in sections.parse_sections(page["body"])]
+            hint = ""
+            if create_missing and not heading:
+                hint = (
+                    " To append a NEW section, also pass heading=<display text>"
+                    " (its slugify must equal section_id)."
+                )
+            raise ValidationError(
+                f"section {section_id!r} not found in page {slug!r}; "
+                f"valid section ids: {valid}.{hint}",
+                details={"section_id": section_id, "valid_section_ids": valid},
+            )
+        import vesperiki.sections as _sections
+        if _sections.slugify(heading) != section_id:
+            raise ValidationError(
+                f"section_id {section_id!r} must equal slugify(heading) "
+                f"{_sections.slugify(heading)!r} for heading {heading!r}"
+            )
+        # Append: new heading + content at the end of the body. Byte-exact
+        # append (heading line + content), no gate (growth can't collapse).
+        appended = f"## {heading}\n{content}"
+        if not appended.endswith("\n"):
+            appended += "\n"
+        new_body = page["body"].rstrip("\n") + "\n" + appended
 
     return update_page(
         slug=slug,

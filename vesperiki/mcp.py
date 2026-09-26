@@ -186,8 +186,7 @@ _TOOLS = {
                     "type": ["string", "null"],
                     "description": (
                         "Required for create. For update: the COMPLETE new "
-                        "body — it replaces the page atomically and is "
-                        "gate-checked against collapse (see description)."
+                        "body — replaces the page atomically, collapse-gated."
                     ),
                 },
                 "section_id": {
@@ -203,6 +202,22 @@ _TOOLS = {
                     "description": (
                         "New content for the section. Do NOT include the "
                         "heading line — it is preserved automatically."
+                    ),
+                },
+                "heading": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "Display heading text. Required with create_missing "
+                        "when appending a new section (slugify(heading) must "
+                        "equal section_id)."
+                    ),
+                },
+                "create_missing": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        "With heading: append a NEW section when section_id "
+                        "is not on the page, instead of erroring."
                     ),
                 },
                 "tags": {
@@ -538,6 +553,8 @@ def _write(args: dict[str, Any]) -> dict:
             slug=slug,
             section_id=_required(args, "section_id", action),
             content=_required(args, "content", action),
+            heading=args.get("heading"),
+            create_missing=args.get("create_missing", False),
             changed_by=changed_by,
             client=client,
         )
