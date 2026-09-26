@@ -396,9 +396,10 @@ def _sync_sections(conn: sqlite3.Connection, page_id: int, body: str) -> None:
     duplicate headings are addressable as 'summary', 'summary-2', …
     """
     conn.execute("DELETE FROM sections WHERE page_id = ?", (page_id,))
+    parsed = sections.assign_ids(sections.parse_sections_exact(body))
     rows = [
         (page_id, ordinal, s["id"], s["heading"], s["content"], len(s["content"]))
-        for ordinal, s in enumerate(sections.assign_ids(sections.parse_sections(body)))
+        for ordinal, s in enumerate(parsed)
     ]
     conn.executemany(
         "INSERT INTO sections (page_id, ordinal, section_id, heading, body, char_count) "

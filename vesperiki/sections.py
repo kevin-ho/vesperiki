@@ -93,6 +93,42 @@ def parse_sections(body: str) -> list[dict]:
     return sections
 
 
+def parse_sections_exact(body: str) -> list[dict]:
+    """Like :func:`parse_sections`, but ``content`` is the section's exact
+    span text in the original body.
+
+    Invariant: concatenating ``("## " + heading + "\\n")`` (non-intro) with
+    ``content`` over all returned sections reproduces ``body`` byte for
+    byte — including blank lines between sections and the trailing newline.
+    :func:`parse_sections` cannot offer this because ``"\\n".join(lines)`
+    drops the final line's terminator. Used by the storage projection;
+    round-trip is verified in test_service (lossless test).
+    """
+    if body == "":
+        return [{"id": "intro", "heading": None, "content": ""}]
+    terminated = body.endswith("\n")
+    # split("\n") on a terminated body yields a trailing "" artifact that is
+    # not a real line; drop it so every element is a real line and the span
+    # math stays honest.
+    lines = (body[:-1] if terminated else body).split("\n")
+    ranges = _section_line_ranges(lines)
+    out: list[dict] = []
+    for ri, (start, end, heading) in enumerate(ranges):
+        content = "".join(line + "\n" for line in lines[start:end])
+        if not terminated and ri == len(ranges) - 1:
+            # The body's final line has no terminator in the source; the
+            # per-line join above added one. Drop it to stay byte-exact.
+            content = content[:-1]
+        out.append(
+            {
+                "id": "intro" if heading is None else slugify(heading),
+                "heading": heading,
+                "content": content,
+            }
+        )
+    return out
+
+
 def assign_ids(parsed: list[dict]) -> list[dict]:
     """Return parsed sections with server-authoritative, collision-free ids.
 

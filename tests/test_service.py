@@ -1406,7 +1406,7 @@ def test_create_page_syncs_sections() -> None:
     ]
     assert rows[0]["heading"] is None
     assert rows[1]["heading"] == "Summary"
-    assert rows[1]["body"] == "first summary"
+    assert rows[1]["body"] == "first summary\n"  # interior: carries its terminating newline
     assert rows[2]["body"] == "second summary\n"  # final section keeps EOF newline
 
 
@@ -1415,7 +1415,7 @@ def test_update_page_resyncs_sections() -> None:
     service.update_page(slug="u-page", body="new\n## Two\nc2\n## Three\nc3\n")
     rows = _sections_rows("u-page")
     assert [r["section_id"] for r in rows] == ["intro", "two", "three"]
-    assert rows[0]["body"] == "new"  # no trailing \n: heading ends the line after
+    assert rows[0]["body"] == "new\n"
 
 
 def test_purge_page_cascades_sections() -> None:
@@ -1476,3 +1476,34 @@ def test_update_section_bypasses_gate() -> None:
     service.update_section(slug="ledger", section_id="beta", content="replaced")
     g = service.get_page("ledger")
     assert "replaced" in g["body"] and _BIG_BODY.split("## Beta\n")[1].split("##")[0].strip() not in g["body"]
+
+
+def test_sections_concatenation_is_lossless() -> None:
+    """concat(heading + stored body) == pages.body, byte for byte.
+
+    The projection's whole point: the table can rebuild the page with no
+    knowledge beyond its own rows.
+    """
+    body = (
+        "# Title\n"
+        "intro para\n\n"
+        "## Alpha\n"
+        "alpha line\n\n"
+        "## Beta\n\n"
+        "beta after blank\n"
+        "## Gamma\n"
+        "gamma\n"
+    )
+    service.create_page(slug="lossless", title="L", body=body)
+    with vdb.connection(service._require_db_path()) as conn:
+        pid = _page_id(conn, "lossless")
+        rows = conn.execute(
+            "SELECT heading, body FROM sections WHERE page_id = ? ORDER BY ordinal",
+            (pid,),
+        ).fetchall()
+    rebuilt = "".join(
+        ("## " + r["heading"] + "\n" if r["heading"] is not None else "")
+        + r["body"]
+        for r in rows
+    )
+    assert rebuilt == body
