@@ -307,3 +307,15 @@ def test_assign_ids_does_not_mutate_input() -> None:
     parsed = _parsed(["Summary", "Summary"])
     sections.assign_ids(parsed)
     assert [s["id"] for s in parsed] == ["summary", "summary"]
+
+
+def test_replace_section_addresses_deduped_ids() -> None:
+    body = "intro\n## Summary\nfirst\n## Summary\nsecond\n"
+    out = sections.replace_section(body, "summary-2", "NEW\n")
+    assert "## Summary\nfirst\n## Summary\nNEW\n" in out
+
+
+def test_replace_section_bare_id_still_first_match() -> None:
+    body = "intro\n## Summary\nfirst\n## Summary\nsecond\n"
+    out = sections.replace_section(body, "summary", "NEW\n")
+    assert "## Summary\nNEW\n## Summary\nsecond\n" in out
