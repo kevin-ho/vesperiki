@@ -406,6 +406,16 @@ SCHEMA_SQL = dedent(
     );
     CREATE INDEX idx_corrections_status ON corrections(status);
 
+    -- Page favourites: server-side so the reader's stars sync across the
+    -- user's devices. One row per starred page; slug is the key and cascades
+    -- with the page. No owner/user column — single implicit user.
+    CREATE TABLE page_favorites (
+        slug        TEXT PRIMARY KEY,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (slug) REFERENCES pages(slug) ON DELETE CASCADE
+    );
+    CREATE INDEX idx_page_favorites_created ON page_favorites(created_at);
+
     CREATE TABLE page_chunks (
         chunk_id INTEGER PRIMARY KEY,
         page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -446,6 +456,12 @@ _MIGRATIONS_SQL = dedent(
         FOREIGN KEY (page_slug) REFERENCES pages(slug) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_corrections_status ON corrections(status);
+    CREATE TABLE IF NOT EXISTS page_favorites (
+        slug        TEXT PRIMARY KEY,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (slug) REFERENCES pages(slug) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_page_favorites_created ON page_favorites(created_at);
     CREATE TABLE IF NOT EXISTS page_chunks (
         chunk_id INTEGER PRIMARY KEY,
         page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -482,7 +498,7 @@ _REQUIRED_OBJECTS = {
     "table": {
         "change_seq", "page_types", "source_types", "link_rels", "pages",
         "slug_aliases", "tags", "page_tags", "links", "revisions",
-        "tombstones", "media", "pages_fts", "corrections",
+        "tombstones", "media", "pages_fts", "corrections", "page_favorites",
         "page_chunks", "embed_queue", "embed_config", "sections",
     },
     "index": {
@@ -492,6 +508,7 @@ _REQUIRED_OBJECTS = {
         "idx_revisions_author", "idx_revisions_client", "idx_pagetags_tag",
         "idx_links_target", "idx_slug_aliases_page", "idx_tombstones_seq",
         "idx_media_page", "idx_media_sha", "idx_corrections_status",
+        "idx_page_favorites_created",
         "idx_page_chunks_page",
         "idx_sections_page", "idx_sections_page_sid",
     },
@@ -530,6 +547,7 @@ _EXPECTED_COLUMNS = {
         "id", "page_slug", "selected_text", "note", "status",
         "created_at", "resolved_at", "resolved_by",
     ),
+    "page_favorites": ("slug", "created_at"),
     "page_chunks": (
         "chunk_id", "page_id", "seq", "heading_path", "body", "char_count",
         "embedding_model", "embedding_dim", "embedded_at", "stale",
@@ -568,6 +586,7 @@ _REQUIRED_FOREIGN_KEYS = {
     },
     "media": {("page_id", "pages", "id", "CASCADE")},
     "corrections": {("page_slug", "pages", "slug", "CASCADE")},
+    "page_favorites": {("slug", "pages", "slug", "CASCADE")},
 }
 
 
