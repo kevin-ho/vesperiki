@@ -1021,3 +1021,71 @@ def test_payload_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
     print(f"tools/list payload size = {len(payload)} chars")
     assert len(payload) <= 6192
+
+
+# ---------------------------------------------------------------------------
+# Section-addressed edit loop: read shows ids, gate rejects collapse,
+# update_section is the taught path.
+# ---------------------------------------------------------------------------
+
+_BIG = (
+    "Intro line for a big page.\n"
+    "## Alpha\n" + ("alpha content line\n" * 30) +
+    "## Beta\n" + ("beta content line\n" * 30) +
+    "## Gamma\n" + ("gamma content line\n" * 30)
+)  # ~1.8k chars — above the gate floor; intro + 3 named sections
+assert len(_BIG) > 1500
+
+
+def test_wiki_read_includes_section_ids() -> None:
+    _create("mapped", "Mapped", "intro\n## Two\n2\n## One\n1\n")
+    data = _call("wiki_read", {"slug": "mapped"})
+    assert data["section_ids"] == ["intro", "two", "one"]
+
+
+def test_wiki_read_section_uses_deduped_ids() -> None:
+    _create("dupes", "Dupes", "intro\n## Summary\nA\n## Summary\nB\n")
+    second = _call("wiki_read", {"slug": "dupes", "section": "summary-2"})
+    assert second["section_id"] == "summary-2"
+    assert second["content"] == "## Summary\nB\n"
+
+
+def test_wiki_read_section_unknown_id_error_lists_ids() -> None:
+    _create("mapped2", "M2", "intro\n## Real\nr\n")
+    data = _call("wiki_read", {"slug": "mapped2", "section": "nonexistent"})
+    assert data["error"] == "validation"
+    assert data["details"]["valid_section_ids"] == ["intro", "real"]
+
+
+def test_wiki_write_update_gate_rejects_clobber() -> None:
+    _create("ledger", "Ledger", _BIG)
+    data = _call("wiki_write", {"action": "update", "slug": "ledger",
+                                "body": "SEE_PREVIOUS"})
+    assert data["error"] == "validation"
+    assert "update_section" in data["message"]
+    assert "force=true" in data["message"]
+    # Untouched.
+    assert service.get_page("ledger")["body"] == _BIG
+
+
+def test_wiki_write_update_gate_force_overrides() -> None:
+    _create("ledger", "Ledger", _BIG)
+    data = _call("wiki_write", {"action": "update", "slug": "ledger",
+                                "body": "rewritten on purpose", "force": True})
+    assert "error" not in data
+    assert service.get_page("ledger")["body"] == "rewritten on purpose"
+
+
+def test_wiki_write_update_section_happy_path() -> None:
+    _create("ledger", "Ledger", _BIG)
+    data = _call("wiki_write", {"action": "update_section", "slug": "ledger",
+                                "section_id": "beta", "content": "new beta"})
+    assert "error" not in data
+    assert "new beta" in service.get_page("ledger")["body"]
+
+
+def test_tool_docs_mention_section_edit_path() -> None:
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    desc = tools["wiki_write"].description
+    assert "update_section" in desc
+    assert "section_ids" in tools["wiki_read"].description

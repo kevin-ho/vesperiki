@@ -42,10 +42,11 @@ _TOOLS = {
     "wiki_read": Tool(
         name="wiki_read",
         description=(
-            "Read a wiki page by slug. expand_links returns linked pages' titles. "
-            "include_revisions returns revision history. section returns a "
-            "single section (slugified heading or 'intro') instead of the "
-            "full body."
+            "Read a wiki page by slug. Full-page reads include section_ids: "
+            "the stable ids you address edits to. expand_links returns linked "
+            "pages' titles. include_revisions returns revision history. "
+            "section returns a single section (id from section_ids) instead "
+            "of the full body."
         ),
         inputSchema={
             "type": "object",
@@ -56,7 +57,7 @@ _TOOLS = {
                 "section": {
                     "type": ["string", "null"],
                     "description": (
-                        "Return only this section (slugified heading or "
+                        "Return only this section (id from section_ids, or "
                         "'intro'). Omit for full page."
                     ),
                 },
@@ -159,16 +160,17 @@ _TOOLS = {
     "wiki_write": Tool(
         name="wiki_write",
         description=(
-            "Create, update, soft-delete, or revive a page, or patch a single "
-            "section of a page's body. Create requires title and body and runs "
-            "duplicate detection; force overrides duplicate candidates. "
-            "create is an upsert: if the slug already exists it updates the "
-            "existing page instead of erroring. "
-            "update_section requires section_id (the slugified heading or "
-            "'intro') and content and replaces the body of one ## section — "
-            "the heading is preserved automatically, do NOT include it in "
-            "content. revive flips a deprecated page back to active (no-op "
-            "if already active)."
+            "Edit a wiki page. PREFERRED edit path: update_section — pass "
+            "section_id (from wiki_read's section_ids) and content; it "
+            "replaces one ## section's body, never the whole page. Do NOT "
+            "include the heading line in content. Whole-body action=update "
+            "is for genuine full-page rewrites ONLY: re-emit the COMPLETE "
+            "new body — placeholders, summaries, or abbreviated bodies are "
+            "rejected by the collapse gate (use force=true only to override "
+            "deliberately). create requires title and body and runs "
+            "duplicate detection; force overrides duplicate candidates; "
+            "create is an upsert. revive flips a deprecated page back to "
+            "active (no-op if already active)."
         ),
         inputSchema={
             "type": "object",
@@ -182,13 +184,18 @@ _TOOLS = {
                 },
                 "body": {
                     "type": ["string", "null"],
-                    "description": "Required for create.",
+                    "description": (
+                        "Required for create. For update: the COMPLETE new "
+                        "body — it replaces the page atomically and is "
+                        "gate-checked against collapse (see description)."
+                    ),
                 },
                 "section_id": {
                     "type": ["string", "null"],
                     "description": (
-                        "Slugified section heading or 'intro'. "
-                        "Required for update_section."
+                        "Section id from wiki_read's section_ids field. "
+                        "Required for update_section. Duplicate headings "
+                        "are disambiguated: 'summary', 'summary-2', …"
                     ),
                 },
                 "content": {
@@ -217,8 +224,8 @@ _TOOLS = {
                     "default": False,
                     "description": (
                         "When true, bypasses duplicate detection on create "
-                        "and forces the write even if duplicate candidates "
-                        "were found."
+                        "and bypasses the whole-body collapse gate on update. "
+                        "Override for deliberate, exceptional use only."
                     ),
                 },
                 "source_markdown": {
@@ -407,7 +414,9 @@ def _read(args: dict[str, Any]) -> dict:
         # Mirrors update_section's not-found error so callers get the
         # same shape from both code paths.
         page = service.get_page(slug)
-        section_list = sections.parse_sections(page["body"])
+        # assign_ids mirrors the stored projection: duplicate headings are
+        # 'summary', 'summary-2', … so read/write/update agree on addresses.
+        section_list = sections.assign_ids(sections.parse_sections(page["body"]))
         match = next(
             (s for s in section_list if s["id"] == section),
             None,
