@@ -20,12 +20,13 @@ function StarIcon({ filled }: { filled: boolean }) {
 }
 
 /**
- * Star toggle for the page-reader header. Client-only state
- * (localStorage via lib/favorites) — no server round-trip, works
- * offline like the rest of the reader.
+ * Star toggle for the page-reader header. Seeds from the optimistic
+ * localStorage cache on mount (fast, offline-safe); the click
+ * round-trips to the server via `toggleFavorite()` — the server
+ * `page_favorites` table is authoritative.
  */
 export function FavoriteStar({ slug }: { slug: string }) {
-  // Initialise from storage on mount; slug is stable per mounted
+  // Initialise from the cache on mount; slug is stable per mounted
   // route component instance, so a plain useState seed is enough.
   const [favorite, setFavorite] = useState(() => isFavorite(slug));
 
@@ -39,7 +40,7 @@ export function FavoriteStar({ slug }: { slug: string }) {
       title={label}
       className="focus-ring inline-flex min-h-11 min-w-11 items-center justify-center border-2 border-border bg-surface text-text transition-transform duration-100 hover:-translate-y-0.5 hover:brightness-95 data-[pressed]:text-peach"
       data-pressed={favorite ? '' : undefined}
-      onClick={() => setFavorite(toggleFavorite(slug).favorite)}
+      onClick={async () => setFavorite(await toggleFavorite(slug))}
     >
       <StarIcon filled={favorite} />
     </button>

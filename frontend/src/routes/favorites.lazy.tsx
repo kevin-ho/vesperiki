@@ -1,40 +1,52 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getDataSource } from '../lib/data-source';
-import { readFavoriteSlugs } from '../lib/favorites';
 import { ErrorState, LoadingState, PageList } from '../components/PageList';
-import type { Page } from '../lib/types';
+import type { FavoriteRow, Page } from '../lib/types';
 
 /**
  * Favourites — the pages the reader has starred, sorted by last
- * updated date (newest first, matching the home list). The slug
- * set is client state (localStorage); page metadata comes from the
- * normal data source so it works online and from the offline copy.
- *
- * `favoriteVersion` re-seeds the local slug snapshot whenever the
- * Home/toc star toggles elsewhere write storage; the sync-invalidate
- * listener in App.tsx doesn't fire for localStorage changes, so the
- * route re-reads on mount — remount-on-navigate covers the normal
- * flow (star a page → navigate to Favourites).
+ * updated date (newest first, matching the home list). The source of
+ * truth is the server-side `page_favorites` table via the active data
+ * source, so the list is consistent across devices.
  */
+
+/**
+ * Map a favourite row onto the shape `PageList` consumes. The row's
+ * page fields are best-effort (a delta row for a page the client can't
+ * resolve still carries its slug), so missing fields fall back to
+ * displayable defaults; `updated_at` falls back to the star time
+ * (`created_at`) for ordering/display.
+ */
+function rowToPage(row: FavoriteRow): Page {
+  return {
+    slug: row.slug,
+    title: row.title ?? row.slug,
+    type: row.type ?? 'note',
+    tags: [],
+    sources: [],
+    body: '',
+    status: 'active',
+    updated_at: row.updated_at ?? row.created_at,
+  };
+}
+
 export function FavoritesPage() {
-  const pages = useQuery({
-    queryKey: ['favorite-pages'],
+  const rows = useQuery({
+    queryKey: ['favorites'],
     queryFn: async () => {
       const ds = await getDataSource();
-      // 200 is the data-source list cap; the favourite subset is
-      // small, and ordering by updated_at is applied below anyway.
-      return ds.list({ status: 'active', limit: 200 });
+      return ds.listFavorites();
     },
     staleTime: 30_000,
   });
-  const favorites = useMemo(() => {
-    const slugs = new Set(readFavoriteSlugs());
-    const all = pages.data?.pages ?? [];
-    return all
-      .filter((page: Page) => slugs.has(page.slug))
-      .sort((a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0));
-  }, [pages.data]);
+  const favorites = useMemo(
+    () =>
+      (rows.data ?? [])
+        .map(rowToPage)
+        .sort((a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0)),
+    [rows.data],
+  );
 
   return (
     <section>
@@ -45,10 +57,10 @@ export function FavoritesPage() {
         Pages you've starred, newest change first.
       </p>
       <div className="mt-12" data-testid="favorites-list">
-        {pages.isPending ? (
+        {rows.isPending ? (
           <LoadingState />
-        ) : pages.isError ? (
-          <ErrorState message={pages.error.message} />
+        ) : rows.isError ? (
+          <ErrorState message={rows.error.message} />
         ) : favorites.length === 0 ? (
           <div className="border-3 border-border bg-butter p-8 text-center text-lg shadow-brutal">
             No favourites yet — tap the star on any page.
