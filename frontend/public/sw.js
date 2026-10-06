@@ -14,7 +14,7 @@
  *   - POST/PUT/PATCH/DELETE and any cross-origin request bypass the SW.
  */
 
-const VERSION = 'vesperiki-v1.3';
+const VERSION = 'vesperiki-v1.4';
 const SHELL = [
   '/',
   '/index.html',
@@ -123,16 +123,18 @@ async function networkFirst(request) {
 }
 
 async function navigationFallback(request) {
+  // Network-first for navigations: an updated shell rolls in on the FIRST
+  // launch after deploy instead of being shadowed forever by the cached
+  // copy (cache-first here left installed PWAs stuck on old builds).
+  // Offline, fetch rejects immediately and the cached shell serves.
   const cache = await caches.open(VERSION);
-  const cached = await cache.match(request);
-  if (cached) return cached;
   try {
     const response = await fetch(request);
     if (response && response.ok) cache.put(request, response.clone());
     return response;
   } catch (error) {
-    const index = await cache.match('/index.html');
-    if (index) return index;
+    const cached = (await cache.match(request)) || (await cache.match('/index.html'));
+    if (cached) return cached;
     return new Response('<h1>Offline</h1>', {
       status: 503,
       headers: { 'content-type': 'text/html' },
