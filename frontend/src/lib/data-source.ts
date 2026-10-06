@@ -13,7 +13,7 @@
  * happens in two places: `api.ts` and here.
  */
 
-import type { Graph, Page, PagesResponse, SearchHit, SyncDelta, Tag } from './types';
+import type { FavoriteRow, Graph, Page, PagesResponse, SearchHit, SyncDelta, Tag } from './types';
 import { loadDbHandle } from './wasm-db-handle';
 import {
   WasmDataSource,
@@ -57,6 +57,13 @@ export interface DataSource {
   ): Promise<Array<Pick<Page, 'slug' | 'title' | 'type'>>>;
   /** Full graph of pages and links; mirrors the `/api/graph` route. */
   getGraph(): Promise<Graph>;
+  /**
+   * The reader's page favourites, joined to their pages and ordered by
+   * created_at DESC. The WASM source reads the synced local table; the HTTP
+   * source mirrors `GET /api/favorites`. Shared by the /favorites page and
+   * the star state.
+   */
+  listFavorites(): Promise<FavoriteRow[]>;
 }
 
 /**
@@ -255,6 +262,10 @@ function makeHttpAdapter(): DataSource {
       const mod = await import('./api');
       return mod.getGraph();
     },
+    async listFavorites() {
+      const mod = await import('./api');
+      return mod.listFavorites();
+    },
   };
 }
 
@@ -281,6 +292,9 @@ function makeWasmAdapter(source: WasmDataSource): DataSource {
     },
     async getGraph() {
       return source.getGraph();
+    },
+    async listFavorites() {
+      return source.listFavorites();
     },
   };
 }

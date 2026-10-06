@@ -1,4 +1,4 @@
-import type { Graph, GraphNode, GraphEdge, Page, PagesResponse, SearchHit, SyncDelta, Tag, Correction, ApiErrorShape } from './types';
+import type { FavoriteRow, Graph, GraphNode, GraphEdge, Page, PagesResponse, SearchHit, SyncDelta, Tag, Correction, ApiErrorShape } from './types';
 import { ApiError } from './types';
 
 const base = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
@@ -87,6 +87,30 @@ export const resolveCorrection = (id: number, status: 'resolved' | 'dismissed') 
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ status }),
   });
+
+// ---------------------------------------------------------------------------
+// Page favourites — server-side so the reader's stars sync across devices.
+// ---------------------------------------------------------------------------
+
+/**
+ * List the reader's page favourites (joined to their pages, ordered by
+ * created_at DESC). Mirrors `GET /api/favorites`.
+ */
+export const listFavorites = () => request<FavoriteRow[]>('/api/favorites');
+
+/** Star a page. Idempotent; the server 404s on an unknown slug. */
+export const starFavorite = (slug: string) =>
+  request<{ slug: string; starred: boolean }>(
+    `/api/favorites/${encodeURIComponent(slug)}`,
+    { method: 'PUT' },
+  );
+
+/** Unstar a page. Always succeeds, even if not currently starred. */
+export const unstarFavorite = (slug: string) =>
+  request<{ slug: string; starred: boolean }>(
+    `/api/favorites/${encodeURIComponent(slug)}`,
+    { method: 'DELETE' },
+  );
 
 /**
  * Filter search hits whose slug is in the deprecated set so the

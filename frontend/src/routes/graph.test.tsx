@@ -53,6 +53,7 @@ function makeFakeDataSource() {
     getTags: vi.fn(),
     getBacklinks: vi.fn(),
     getGraph: vi.fn(),
+    listFavorites: vi.fn(),
   };
 }
 

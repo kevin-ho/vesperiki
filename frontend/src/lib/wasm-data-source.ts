@@ -23,6 +23,7 @@
  */
 
 import type {
+  FavoriteRow,
   Graph,
   GraphEdge,
   GraphNode,
@@ -135,6 +136,11 @@ CREATE TABLE IF NOT EXISTS aliases (
   page_slug TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_aliases_slug ON aliases(page_slug);
+CREATE TABLE IF NOT EXISTS page_favorites (
+  slug TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_page_favorites_created ON page_favorites(created_at);
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -245,14 +251,18 @@ export class WasmDataSource {
     // (the client defaulted the missing field to []), so every synced
     // copy has empty tags_json/page_tags. Resetting the cursor forces
     // one full /api/sync, which now carries tags per page.
-    const LOCAL_SCHEMA_VERSION = '2';
+    // v3 (2026-10-06): page_favorites moved from client-only localStorage
+    // to a synced table. Existing local DBs lack the table (and the
+    // reader's stars), so reset the cursor to force one full /api/sync,
+    // which re-creates the table and carries the whole favourites refresh.
+    const LOCAL_SCHEMA_VERSION = '3';
     if ((await this.getMeta('schema_version')) !== LOCAL_SCHEMA_VERSION) {
       await this.db.run("UPDATE meta SET value = ? WHERE key = ?", [
         '0',
         'cursor',
       ]);
       await this.db.run(
-        `INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '2')`,
+        `INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '3')`,
       );
     }
   }
@@ -487,6 +497,7 @@ export class WasmDataSource {
       }
       await this.replaceLinks(delta.links, delta.pages, delta.tombstones);
       await this.replaceAliases(delta.aliases);
+      await this.replaceFavorites(delta.favorites);
       // FTS stays in sync with the tables.
       if (this.strategy === 'fts5') {
         for (const slug of updatedSlugs) {
@@ -613,6 +624,10 @@ export class WasmDataSource {
   private async applyTombstone(tombstone: { slug: string; seq: number; deleted_at: string }): Promise<void> {
     await this.db.run('DELETE FROM pages WHERE slug = ?', [tombstone.slug]);
     await this.db.run('DELETE FROM page_tags WHERE page_slug = ?', [tombstone.slug]);
+    // A purged page takes its star with it (the server FK cascades; we
+    // mirror that locally so a stale row can't resurface before the next
+    // whole-table favourites refresh).
+    await this.db.run('DELETE FROM page_favorites WHERE slug = ?', [tombstone.slug]);
     await this.db.run(
       `INSERT INTO tombstones(slug, seq, deleted_at)
        VALUES(?, ?, ?)
@@ -688,6 +703,45 @@ export class WasmDataSource {
         [alias.alias, target],
       );
     }
+  }
+
+  /**
+   * The server returns `favorites` as a whole-table refresh on every
+   * delta (the same way it ships links/tags). We mirror that: drop
+   * every local row and re-insert from the delta. A purged page's row
+   * cascade-deletes server-side and is therefore absent from the
+   * refresh; applyTombstone also deletes it locally so a stale row
+   * can't resurface between the two paths.
+   */
+  private async replaceFavorites(favorites: FavoriteRow[] | undefined): Promise<void> {
+    await this.db.run('DELETE FROM page_favorites');
+    if (!Array.isArray(favorites)) return;
+    for (const fav of favorites) {
+      if (!fav.slug) continue;
+      await this.db.run(
+        'INSERT INTO page_favorites(slug, created_at) VALUES(?, ?)',
+        // created_at is NOT NULL; default to '' if a delta row omits it
+        // so applyDelta doesn't throw and roll the whole delta back.
+        [fav.slug, fav.created_at ?? ''],
+      );
+    }
+  }
+
+  /**
+   * The reader's server-side page favourites, joined to their pages and
+   * ordered by created_at DESC (most recently starred first). Deprecated
+   * pages are excluded. The /favorites page and the star state read from
+   * this; the whole-table refresh in applyDelta keeps it in lockstep with
+   * the server.
+   */
+  async listFavorites(): Promise<FavoriteRow[]> {
+    return this.db.select<FavoriteRow>(
+      `SELECT f.slug, p.title, p.type, p.updated_at, f.created_at
+         FROM page_favorites f
+         JOIN pages p ON p.slug = f.slug
+        WHERE p.status != 'deprecated'
+        ORDER BY f.created_at DESC, f.slug`,
+    );
   }
 
   /**

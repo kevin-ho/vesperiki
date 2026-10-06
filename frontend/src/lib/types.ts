@@ -45,6 +45,23 @@ export interface Tag {
   count: number;
 }
 
+/**
+ * A page favourite — one row per starred page. The server stores these in
+ * `page_favorites` and syncs the whole table to every device, so the reader's
+ * stars are consistent across devices. `created_at` is the star time (the
+ * server's `page_favorites.created_at`); the /favorites page re-sorts by the
+ * page's `updated_at` for display. The page fields are optional because a
+ * delta row is best-effort — a favourite for a page the client can't resolve
+ * still carries its slug.
+ */
+export interface FavoriteRow {
+  slug: string;
+  created_at: string;
+  title?: string;
+  type?: string;
+  updated_at?: string;
+}
+
 export interface GraphNode {
   id: number;
   slug: string;
@@ -72,6 +89,14 @@ export interface SyncDelta {
   page_tags: unknown[];
   tags: Tag[];
   aliases: unknown[];
+  /**
+   * Whole-table refresh of the reader's page favourites (joined to their
+   * pages, ordered by created_at DESC). The server ships it on every delta,
+   * like links/tags. Optional so hand-built deltas (e.g. tests) and older
+   * servers that predate the field still typecheck; applyDelta treats a
+   * missing field as "no favourites".
+   */
+  favorites?: FavoriteRow[];
 }
 
 export interface ApiErrorShape {
