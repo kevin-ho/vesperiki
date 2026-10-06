@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as FavoritesRouteImport } from './routes/favorites'
 import { Route as GraphRouteImport } from './routes/graph'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as TagsRouteImport } from './routes/tags'
@@ -19,6 +20,11 @@ import { Route as TagsTagRouteImport } from './routes/tags.$tag'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FavoritesRoute = FavoritesRouteImport.update({
+  id: '/favorites',
+  path: '/favorites',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GraphRoute = GraphRouteImport.update({
@@ -49,6 +55,7 @@ const TagsTagRoute = TagsTagRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/favorites': typeof FavoritesRoute
   '/graph': typeof GraphRoute
   '/search': typeof SearchRoute
   '/tags': typeof TagsRouteWithChildren
@@ -57,6 +64,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/favorites': typeof FavoritesRoute
   '/graph': typeof GraphRoute
   '/search': typeof SearchRoute
   '/tags': typeof TagsRouteWithChildren
@@ -66,6 +74,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/favorites': typeof FavoritesRoute
   '/graph': typeof GraphRoute
   '/search': typeof SearchRoute
   '/tags': typeof TagsRouteWithChildren
@@ -74,12 +83,27 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/graph' | '/search' | '/tags' | '/p/$slug' | '/tags/$tag'
+  fullPaths:
+    | '/'
+    | '/favorites'
+    | '/graph'
+    | '/search'
+    | '/tags'
+    | '/p/$slug'
+    | '/tags/$tag'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/graph' | '/search' | '/tags' | '/p/$slug' | '/tags/$tag'
+  to:
+    | '/'
+    | '/favorites'
+    | '/graph'
+    | '/search'
+    | '/tags'
+    | '/p/$slug'
+    | '/tags/$tag'
   id:
     | '__root__'
     | '/'
+    | '/favorites'
     | '/graph'
     | '/search'
     | '/tags'
@@ -89,6 +113,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  FavoritesRoute: typeof FavoritesRoute
   GraphRoute: typeof GraphRoute
   SearchRoute: typeof SearchRoute
   TagsRoute: typeof TagsRouteWithChildren
@@ -102,6 +127,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/favorites': {
+      id: '/favorites'
+      path: '/favorites'
+      fullPath: '/favorites'
+      preLoaderRoute: typeof FavoritesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/graph': {
@@ -154,6 +186,7 @@ const TagsRouteWithChildren = TagsRoute._addFileChildren(TagsRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  FavoritesRoute: FavoritesRoute,
   GraphRoute: GraphRoute,
   SearchRoute: SearchRoute,
   TagsRoute: TagsRouteWithChildren,

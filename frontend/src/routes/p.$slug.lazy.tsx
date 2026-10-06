@@ -22,6 +22,7 @@ import { getDataSource } from '../lib/data-source';
 import { wikilinksToMarkdown } from '../lib/wikilinks';
 import { remarkCallouts, type CalloutType } from '../lib/callouts';
 import { ErrorState, LoadingState } from '../components/PageList';
+import { FavoriteStar } from '../components/FavoriteStar';
 import {
   TableOfContents,
   type TocHeading,
@@ -621,6 +622,9 @@ export function PageReader() {
           <p className="flex flex-wrap items-center gap-3 font-mono text-xs uppercase text-muted">
             <span>/{data.slug} · {data.type}</span>
             <ConfidenceBadge value={data.confidence} />
+            <span className="ml-auto">
+              <FavoriteStar slug={data.slug} />
+            </span>
           </p>
           <h1 className="mt-3 font-display text-3xl leading-tight sm:text-4xl md:text-5xl">
             {data.title}
