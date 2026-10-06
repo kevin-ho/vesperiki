@@ -547,6 +547,85 @@ def test_sync_excludes_deprecated_pages(client: TestClient) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Favourites
+# ---------------------------------------------------------------------------
+
+def _star(client: TestClient, slug: str = "one", title: str = "One") -> None:
+    client.put(f"/api/pages/{slug}", json={"title": title, "body": "x"})
+    client.put(f"/api/favorites/{slug}")
+
+
+def test_favorites_star_and_list(client: TestClient) -> None:
+    _star(client)
+
+    r = client.get("/api/favorites")
+    assert r.status_code == 200
+    rows = r.json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["slug"] == "one"
+    assert row["title"] == "One"
+    assert row["type"] is not None
+    assert row["updated_at"] is not None
+    assert row["created_at"] is not None
+
+
+def test_favorites_star_unknown_404(client: TestClient) -> None:
+    r = client.put("/api/favorites/ghost")
+    assert r.status_code == 404
+
+
+def test_favorites_star_idempotent(client: TestClient) -> None:
+    client.put("/api/pages/one", json={"title": "One", "body": "x"})
+    assert client.put("/api/favorites/one").status_code == 200
+    assert client.put("/api/favorites/one").status_code == 200
+    assert client.get("/api/favorites").json() == [
+        {
+            "slug": "one",
+            "title": "One",
+            "type": client.get("/api/pages/one").json()["type"],
+            "updated_at": client.get("/api/pages/one").json()["updated_at"],
+            "created_at": client.get("/api/favorites").json()[0]["created_at"],
+        }
+    ]
+
+
+def test_favorites_unstar_idempotent(client: TestClient) -> None:
+    _star(client)
+    # Unstar twice: both 200, and the row is gone after the first.
+    assert client.delete("/api/favorites/one").status_code == 200
+    assert client.delete("/api/favorites/one").status_code == 200
+    assert client.get("/api/favorites").json() == []
+    # Unstarring a page that was never starred is still 200.
+    client.put("/api/pages/two", json={"title": "Two", "body": "y"})
+    assert client.delete("/api/favorites/two").status_code == 200
+
+
+def test_favorites_sync_delta_carries_favorites(client: TestClient) -> None:
+    _star(client, slug="one", title="One")
+    client.put("/api/pages/two", json={"title": "Two", "body": "y"})
+
+    data = client.get("/api/sync?since=0").json()
+    assert "favorites" in data
+    slugs = {f["slug"] for f in data["favorites"]}
+    assert slugs == {"one"}  # only the starred page, not 'two'
+    fav = data["favorites"][0]
+    for key in ("slug", "created_at", "title", "type", "updated_at"):
+        assert key in fav
+
+
+def test_favorites_sync_excludes_unstarred_and_deprecated(client: TestClient) -> None:
+    _star(client, slug="one", title="One")
+    # Star a second page, then soft-delete it — it must not ride along.
+    _star(client, slug="doomed", title="Doomed")
+    client.delete("/api/pages/doomed")  # soft delete -> deprecated
+
+    data = client.get("/api/sync?since=0").json()
+    slugs = {f["slug"] for f in data["favorites"]}
+    assert slugs == {"one"}
+
+
+# ---------------------------------------------------------------------------
 # Revisions + restore
 # ---------------------------------------------------------------------------
 

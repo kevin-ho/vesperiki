@@ -2123,6 +2123,11 @@ def get_meta(*, action: str, **params: Any) -> dict | list[dict]:
         # "what should I fix next" surface. Use REST for resolved/dismissed.
         return list_corrections(status="pending")
 
+    if action == "favorites":
+        # Read-only view of the reader's server-side page favourites, joined
+        # to their pages. Shares the implementation with REST GET /api/favorites.
+        return list_favorites()
+
     raise ValidationError(f"unknown action {action!r}")
 
 
@@ -2552,3 +2557,78 @@ def resolve_correction(
         conn.commit()
     assert row is not None
     return _row_to_correction(row)
+
+
+# ---------------------------------------------------------------------------
+# Page favourites — server-side so the reader's stars sync across the
+# user's devices. Mirrors the corrections bookkeeping: it changes no page
+# content, the row carries no provenance columns, and it does not bump
+# change_seq. Cross-device propagation rides the whole-table favourites
+# refresh in the /api/sync delta (the same way links/tags propagate).
+# ---------------------------------------------------------------------------
+
+
+def list_favorites() -> list[dict]:
+    """Return favourites joined to their pages, most-recently-starred first.
+
+    INNER JOIN: a purged page's favourite row cascade-deletes with it, so a
+    vanished page never appears. Soft-deprecated pages are excluded to match
+    the reader's display rule (deprecated pages are hidden everywhere). The
+    created_at ordering is the server's; the client re-sorts by updated_at
+    for the /favorites page display.
+    """
+    with db.connection(_require_db_path()) as conn:
+        rows = conn.execute(
+            "SELECT f.slug, p.title, p.type, p.updated_at, f.created_at "
+            "FROM page_favorites f "
+            "JOIN pages p ON p.slug = f.slug "
+            "WHERE p.status != 'deprecated' "
+            "ORDER BY f.created_at DESC, f.slug"
+        ).fetchall()
+    return [
+        {
+            "slug": r["slug"],
+            "title": r["title"],
+            "type": r["type"],
+            "updated_at": r["updated_at"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def star_favorite(*, slug: str) -> dict:
+    """Idempotently star a page. Raises NotFoundError for unknown pages."""
+    _validate_slug(slug)
+    with db.connection(_require_db_path()) as conn:
+        # Resolve through aliases so a star on an old slug lands on the live
+        # page. _resolve_page raises NotFoundError if the page is gone.
+        page, _ = _resolve_page(conn, slug)
+        target_slug = page["slug"]
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT OR IGNORE INTO page_favorites (slug, created_at) "
+            "VALUES (?, datetime('now'))",
+            (target_slug,),
+        )
+        conn.commit()
+    return {"slug": target_slug, "starred": True}
+
+
+def unstar_favorite(*, slug: str) -> dict:
+    """Idempotently unstar a page. Always succeeds, even if not starred."""
+    _validate_slug(slug)
+    with db.connection(_require_db_path()) as conn:
+        # Resolve the canonical slug when the page still exists (so an alias
+        # unstar hits the right row). A purged page cascades its favourites
+        # away, so deleting by the raw slug is a harmless no-op — unstar is
+        # 200 even when the favourite (or the page) is already gone.
+        try:
+            page, _ = _resolve_page(conn, slug)
+            target_slug = page["slug"]
+        except NotFoundError:
+            target_slug = slug
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM page_favorites WHERE slug = ?", (target_slug,))
+        conn.commit()
+    return {"slug": target_slug, "starred": False}

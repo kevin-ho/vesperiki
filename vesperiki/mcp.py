@@ -97,7 +97,8 @@ _TOOLS = {
         name="wiki_meta",
         description=(
             "Query wiki metadata: page existence or lists, tag counts, recent pages, "
-            "outgoing links, and backlinks. Page bodies are not returned."
+            "outgoing links, backlinks, and the reader's page favourites. "
+            "Page bodies are not returned."
         ),
         inputSchema={
             "type": "object",
@@ -114,6 +115,7 @@ _TOOLS = {
                         "links",
                         "backlinks",
                         "corrections",
+                        "favorites",
                     ],
                 },
                 "slug": {
@@ -492,7 +494,7 @@ def _search(args: dict[str, Any]) -> Any:
 def _meta(args: dict[str, Any]) -> dict:
     valid_actions = [
         "exists", "list", "tags", "recent", "stale", "stale_ranked",
-        "links", "backlinks", "corrections",
+        "links", "backlinks", "corrections", "favorites",
     ]
     action = _action(args, valid_actions)
     if action in ("exists", "links", "backlinks"):

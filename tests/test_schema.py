@@ -2,6 +2,7 @@ import sqlite3
 
 import pytest
 
+from vesperiki import db
 from vesperiki.db import init_db
 
 
@@ -261,3 +262,91 @@ def test_corrections_fk_rejects_unknown_page(tmp_path):
                 "VALUES (?, ?)",
                 ("ghost", "missing"),
             )
+
+
+def test_page_favorites_table_exists(tmp_path):
+    with init_db(tmp_path / "t.db") as conn:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'page_favorites'"
+        ).fetchone()
+        assert row is not None
+
+
+def test_page_favorites_index_exists(tmp_path):
+    with init_db(tmp_path / "t.db") as conn:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'index' AND name = 'idx_page_favorites_created'"
+        ).fetchone()
+        assert row is not None
+
+
+def test_page_favorites_registered_in_validation():
+    """The table, its columns, its FK, and its index are all in the
+    validation maps — init_db's schema check depends on this."""
+    assert "page_favorites" in db._REQUIRED_OBJECTS["table"]
+    assert db._EXPECTED_COLUMNS["page_favorites"] == ("slug", "created_at")
+    assert ("slug", "pages", "slug", "CASCADE") in db._REQUIRED_FOREIGN_KEYS["page_favorites"]
+    assert "idx_page_favorites_created" in db._REQUIRED_OBJECTS["index"]
+
+
+def test_page_favorites_migration_on_live_old_db(tmp_path):
+    """A pre-favourites database (page_favorites dropped) regains the table
+    on reopen via the migration path, existing page rows intact."""
+    path = tmp_path / "old.db"
+    with init_db(path) as conn:
+        conn.execute(
+            "INSERT INTO pages(slug, title, title_norm, body) "
+            "VALUES ('legacy', 'Legacy', 'legacy', 'old')"
+        )
+        conn.commit()
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            "DROP INDEX idx_page_favorites_created; DROP TABLE page_favorites;"
+        )
+        conn.commit()
+    with init_db(path) as conn:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'page_favorites'"
+        ).fetchone()
+        assert row is not None
+        # Existing content survives the migration.
+        assert conn.execute("SELECT count(*) FROM pages").fetchone()[0] == 1
+
+
+def test_page_favorites_round_trip(tmp_path):
+    """Star a page, read it back; created_at defaults to now."""
+    with init_db(tmp_path / "t.db") as conn:
+        insert_page(conn, "Target")
+        conn.execute(
+            "INSERT INTO page_favorites (slug) VALUES ('target')"
+        )
+        row = conn.execute(
+            "SELECT slug, created_at FROM page_favorites"
+        ).fetchone()
+        assert row["slug"] == "target"
+        assert row["created_at"] is not None
+
+
+def test_page_favorites_cascade_on_page_delete(tmp_path):
+    """A purged page's star vanishes with it (no dangling row)."""
+    with init_db(tmp_path / "t.db") as conn:
+        page_id = insert_page(conn, "Doomed")
+        conn.execute(
+            "INSERT INTO page_favorites (slug) VALUES ('doomed')"
+        )
+        assert conn.execute("SELECT count(*) FROM page_favorites").fetchone()[0] == 1
+        conn.execute("DELETE FROM pages WHERE id = ?", (page_id,))
+        assert conn.execute("SELECT count(*) FROM page_favorites").fetchone()[0] == 0
+
+
+def test_page_favorites_fk_rejects_unknown_page(tmp_path):
+    """FK to pages(slug) blocks starring a non-existent page."""
+    with init_db(tmp_path / "t.db") as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO page_favorites (slug) VALUES ('ghost')"
+            )
+

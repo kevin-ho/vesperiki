@@ -137,6 +137,28 @@ def _sync_delta(path: str, since: int, limit: int) -> dict[str, Any]:
             "SELECT alias, page_id, created_at FROM slug_aliases"
         ).fetchall()]
 
+        # Whole-table refresh: the reader's favourites, joined to their pages
+        # and ordered by created_at DESC. Emitted on every delta (like
+        # tags/links) so a star on one device reaches the others on their next
+        # sync. A purged page's row cascade-deleted and deprecated pages are
+        # excluded, so only live starred pages ride along.
+        favorites = [
+            {
+                "slug": r["slug"],
+                "created_at": r["created_at"],
+                "title": r["title"],
+                "type": r["type"],
+                "updated_at": r["updated_at"],
+            }
+            for r in conn.execute(
+                "SELECT f.slug, f.created_at, p.title, p.type, p.updated_at "
+                "FROM page_favorites f "
+                "JOIN pages p ON p.slug = f.slug "
+                "WHERE p.status != 'deprecated' "
+                "ORDER BY f.created_at DESC"
+            ).fetchall()
+        ]
+
     next_cursor = cursor if len(pages) == limit else None
     return {
         "cursor": cursor,
@@ -147,6 +169,7 @@ def _sync_delta(path: str, since: int, limit: int) -> dict[str, Any]:
         "page_tags": page_tags,
         "tags": tags,
         "aliases": aliases,
+        "favorites": favorites,
     }
 
 
@@ -608,6 +631,26 @@ def _register_routes(app: FastAPI, db_path: str) -> None:
         return service.resolve_correction(
             correction_id=correction_id, status="resolved"
         )
+
+    # ----- favourites -----
+    # Server-side page favourites: star/unstar so the reader's stars sync
+    # across the user's devices. The read joins page_favorites to pages and
+    # orders by created_at DESC (the client re-sorts for display). Star is
+    # idempotent and 404s on an unknown page; unstar is always 200. Neither
+    # write needs a writer identity — like corrections, favourites are client
+    # bookkeeping with no provenance columns, so we mirror that exactly.
+
+    @app.get("/api/favorites")
+    def list_favorites() -> list[dict[str, Any]]:
+        return service.list_favorites()
+
+    @app.put("/api/favorites/{slug}")
+    def star_favorite(slug: str) -> dict[str, Any]:
+        return service.star_favorite(slug=slug)
+
+    @app.delete("/api/favorites/{slug}")
+    def unstar_favorite(slug: str) -> dict[str, Any]:
+        return service.unstar_favorite(slug=slug)
 
     # ----- media -----
 
