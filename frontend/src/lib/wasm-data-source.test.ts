@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WasmDataSource } from './wasm-data-source';
 import type { DbHandle, SearchStrategy } from './wasm-data-source';
-import type { Page, SyncDelta, Tag } from './types';
+import type { FavoriteRow, Page, SyncDelta, Tag } from './types';
 
 /**
  * In-memory DbHandle backed by a Map keyed by table → column → value.
@@ -302,6 +302,36 @@ class StubDb implements DbHandle {
       out.sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name));
       return out as unknown as T[];
     }
+    // SELECT f.slug, p.title, p.type, p.updated_at, f.created_at FROM page_favorites f
+    //   JOIN pages p ON p.slug = f.slug WHERE p.status != 'deprecated'
+    //   ORDER BY f.created_at DESC, f.slug  (listFavorites)
+    if (
+      /^SELECT\s+f\.slug,\s*p\.title,\s*p\.type,\s*p\.updated_at,\s*f\.created_at[\s\S]*FROM\s+page_favorites\s+f[\s\S]*JOIN\s+pages\s+p[\s\S]*WHERE\s+p\.status\s*!=\s*'deprecated'[\s\S]*ORDER\s+BY\s+f\.created_at\s+DESC,\s*f\.slug;?$/i.test(
+        trimmed,
+      )
+    ) {
+      const pages = new Map(
+        this.tableRows('pages').map((p) => [p.slug, p]),
+      );
+      const out: Record<string, unknown>[] = [];
+      for (const f of this.tableRows('page_favorites')) {
+        const page = pages.get(f.slug);
+        if (!page || page.status === 'deprecated') continue;
+        out.push({
+          slug: f.slug,
+          title: page.title,
+          type: page.type,
+          updated_at: page.updated_at,
+          created_at: f.created_at,
+        });
+      }
+      out.sort(
+        (a, b) =>
+          String(b.created_at).localeCompare(String(a.created_at)) ||
+          String(a.slug).localeCompare(String(b.slug)),
+      );
+      return out as unknown as T[];
+    }
     throw new Error(`stub select: unrecognized query ${trimmed}`);
   }
 
@@ -402,6 +432,18 @@ class StubDb implements DbHandle {
       this.tables.get('tags')!.set(`n:${bind[0]}`, {
         name: bind[0],
         count: bind[1],
+      });
+      return;
+    }
+    // INSERT INTO page_favorites(slug, created_at) VALUES(?, ?)
+    const insertFavorite = trimmed.match(
+      /^INSERT\s+INTO\s+page_favorites\(slug,\s*created_at\)\s+VALUES\s*\(\?,\s*\?\);?$/i,
+    );
+    if (insertFavorite) {
+      this.ensureTable('page_favorites');
+      this.tables.get('page_favorites')!.set(`f:${bind[0]}`, {
+        slug: bind[0],
+        created_at: bind[1],
       });
       return;
     }
@@ -556,6 +598,7 @@ describe('init', () => {
     expect(stub.tables.has('links')).toBe(true);
     expect(stub.tables.has('tombstones')).toBe(true);
     expect(stub.tables.has('aliases')).toBe(true);
+    expect(stub.tables.has('page_favorites')).toBe(true);
     expect(stub.tables.has('meta')).toBe(true);
     expect((await source.status()).cursor).toBe(0);
   });
@@ -576,14 +619,14 @@ describe('init', () => {
     await source.init();
     expect((await source.status()).cursor).toBe(0);
     const version = stub.tables.get('meta')!.get('k:schema_version')?.value;
-    expect(version).toBe('2');
+    expect(version).toBe('3');
   });
 
   it('does not reset the cursor when schema_version matches', async () => {
     stub.tables.get('meta')!.set('k:cursor', { key: 'cursor', value: '4242' });
     stub.tables
       .get('meta')!
-      .set('k:schema_version', { key: 'schema_version', value: '2' });
+      .set('k:schema_version', { key: 'schema_version', value: '3' });
     await source.init();
     expect((await source.status()).cursor).toBe(4242);
   });
@@ -954,6 +997,77 @@ describe('aliases', () => {
     );
     const aliases = stub.tableRows('aliases');
     expect(aliases[0]).toMatchObject({ alias: 'old-slug', page_slug: 'real-slug' });
+  });
+});
+
+describe('page_favorites', () => {
+  it('applyDelta with favourites refreshes the table to exactly those rows', async () => {
+    // Whole-table refresh: star two pages, then a later delta unstars one.
+    await source.applyDelta(
+      baseDelta({
+        cursor: 10,
+        pages: [
+          basePage({ slug: 'alpha', seq: 10 }),
+          basePage({ slug: 'beta', seq: 10 }),
+        ],
+        favorites: [
+          { slug: 'alpha', created_at: '2026-02-01T00:00:00Z', title: 'Alpha', type: 'note', updated_at: '2026-01-15T12:00:00Z' },
+          { slug: 'beta', created_at: '2026-02-02T00:00:00Z', title: 'Beta', type: 'note', updated_at: '2026-01-15T12:00:00Z' },
+        ],
+      }),
+    );
+    let favs = stub.tableRows('page_favorites');
+    expect(favs.map((r) => r.slug).sort()).toEqual(['alpha', 'beta']);
+
+    // A later delta that only re-stars alpha wipes beta's row.
+    await source.applyDelta(
+      baseDelta({
+        cursor: 11,
+        pages: [],
+        favorites: [
+          { slug: 'alpha', created_at: '2026-02-01T00:00:00Z', title: 'Alpha', type: 'note', updated_at: '2026-01-15T12:00:00Z' },
+        ],
+      }),
+    );
+    favs = stub.tableRows('page_favorites');
+    expect(favs.map((r) => r.slug)).toEqual(['alpha']);
+  });
+
+  it('inserts a favourite whose created_at is missing without throwing', async () => {
+    // created_at is NOT NULL in the schema; the bind must default to ''
+    // so the whole delta is not rolled back (same guard as tags.count).
+    const delta = baseDelta({
+      cursor: 5,
+      pages: [basePage({ slug: 'alpha', seq: 5 })],
+      favorites: [{ slug: 'alpha' } as unknown as FavoriteRow],
+    });
+    await expect(source.applyDelta(delta)).resolves.toBeUndefined();
+    const favs = stub.tableRows('page_favorites');
+    expect(favs).toHaveLength(1);
+    expect(favs[0].slug).toBe('alpha');
+    expect(favs[0].created_at).toBe('');
+  });
+
+  it('listFavorites joins to the page, excludes deprecated, orders by created_at DESC', async () => {
+    await source.applyDelta(
+      baseDelta({
+        cursor: 20,
+        pages: [
+          basePage({ slug: 'old', title: 'Old', status: 'active', seq: 20 }),
+          basePage({ slug: 'new', title: 'New', status: 'active', seq: 20 }),
+          basePage({ slug: 'gone', title: 'Gone', status: 'deprecated', seq: 20 }),
+        ],
+        favorites: [
+          { slug: 'old', created_at: '2026-01-01T00:00:00Z', title: 'Old', type: 'note', updated_at: '2026-01-01T00:00:00Z' },
+          { slug: 'new', created_at: '2026-03-01T00:00:00Z', title: 'New', type: 'note', updated_at: '2026-03-01T00:00:00Z' },
+          { slug: 'gone', created_at: '2026-02-01T00:00:00Z', title: 'Gone', type: 'note', updated_at: '2026-02-01T00:00:00Z' },
+        ],
+      }),
+    );
+    const favs = await source.listFavorites();
+    // Deprecated page is excluded; most-recently-starred first.
+    expect(favs.map((f) => f.slug)).toEqual(['new', 'old']);
+    expect(favs[0].title).toBe('New');
   });
 });
 
