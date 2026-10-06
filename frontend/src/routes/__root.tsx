@@ -459,7 +459,7 @@ export function RootLayout() {
       </main>
       <footer
         data-testid="offline-footer"
-        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-8 font-mono text-xs uppercase text-muted md:px-8 md:py-10"
+        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-8 font-mono text-xs uppercase text-muted md:col-span-2 md:px-8 md:py-10"
       >
         <div data-testid="offline-status" className="flex flex-wrap gap-x-4 gap-y-1">
           <span>Read-only · Offline-first</span>
