@@ -254,3 +254,56 @@ def test_replace_section_without_heading_unchanged() -> None:
     body = "## Overview\nold\n## Details\nstuff\n"
     new = sections.replace_section(body, "overview", "new content")
     assert new == "## Overview\nnew content\n## Details\nstuff\n"
+
+
+# ---------------------------------------------------------------------------
+# assign_ids (server-side dedup of slugified heading collisions)
+# ---------------------------------------------------------------------------
+
+def _parsed(headings: list[str | None]) -> list[dict]:
+    """Build parse_sections-shaped input without going through markdown."""
+    out = []
+    for h in headings:
+        out.append({
+            "id": "intro" if h is None else sections.slugify(h),
+            "heading": h,
+            "content": f"content of {h or 'intro'}\n",
+        })
+    return out
+
+
+def test_assign_ids_singles_unchanged() -> None:
+    parsed = _parsed(["First", "Second"])
+    assert [s["id"] for s in sections.assign_ids(parsed)] == ["first", "second"]
+
+
+def test_assign_ids_duplicates_get_ordinal_suffixes() -> None:
+    parsed = _parsed(["Summary", "Details", "Summary"])
+    assert [s["id"] for s in sections.assign_ids(parsed)] == [
+        "summary", "details", "summary-2",
+    ]
+
+
+def test_assign_ids_triple_collision() -> None:
+    parsed = _parsed(["Notes", "Notes", "Notes"])
+    assert [s["id"] for s in sections.assign_ids(parsed)] == [
+        "notes", "notes-2", "notes-3",
+    ]
+
+
+def test_assign_ids_deterministic() -> None:
+    parsed = _parsed(["A", "A", "B", "A"])
+    once = [s["id"] for s in sections.assign_ids(parsed)]
+    twice = [s["id"] for s in sections.assign_ids(_parsed(["A", "A", "B", "A"]))]
+    assert once == twice == ["a", "a-2", "b", "a-3"]
+
+
+def test_assign_ids_intro_id_stable() -> None:
+    parsed = _parsed([None, "X"])
+    assert [s["id"] for s in sections.assign_ids(parsed)] == ["intro", "x"]
+
+
+def test_assign_ids_does_not_mutate_input() -> None:
+    parsed = _parsed(["Summary", "Summary"])
+    sections.assign_ids(parsed)
+    assert [s["id"] for s in parsed] == ["summary", "summary"]
