@@ -386,6 +386,46 @@ def _sync_page_chunks(conn: sqlite3.Connection, page_id: int, body: str) -> None
         )
 
 
+def _sync_sections(conn: sqlite3.Connection, page_id: int, body: str) -> None:
+    """Rebuild the sections projection for a page. Call inside the same
+    transaction as any body write (create/update/restore).
+
+    The projection is derived — pages.body stays the source of truth — but it
+    is *enforced*: after any body write, a fresh parse of the body is exactly
+    what this table holds. Section ids are collision-free (assign_ids), so
+    duplicate headings are addressable as 'summary', 'summary-2', …
+    """
+    conn.execute("DELETE FROM sections WHERE page_id = ?", (page_id,))
+    rows = [
+        (page_id, ordinal, s["id"], s["heading"], s["content"], len(s["content"]))
+        for ordinal, s in enumerate(sections.assign_ids(sections.parse_sections(body)))
+    ]
+    conn.executemany(
+        "INSERT INTO sections (page_id, ordinal, section_id, heading, body, char_count) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+
+
+def rebuild_all_sections() -> dict:
+    """Rebuild the sections projection for every page. Migration/boot utility.
+
+    Not part of the MCP surface. Idempotent: re-running produces identical rows.
+    """
+    with db.connection(_require_db_path()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        page_ids = [r["id"] for r in conn.execute("SELECT id FROM pages").fetchall()]
+        for pid in page_ids:
+            body = conn.execute(
+                "SELECT body FROM pages WHERE id = ?", (pid,)
+            ).fetchone()["body"]
+            _sync_sections(conn, pid, body)
+        conn.commit()
+    with db.connection(_require_db_path()) as conn:
+        total = conn.execute("SELECT COUNT(*) FROM sections").fetchone()[0]
+    return {"pages": len(page_ids), "sections": total}
+
+
 def _fetch_tags_for(
     conn: sqlite3.Connection, page_ids: Sequence[int]
 ) -> dict[int, list[str]]:
@@ -994,6 +1034,7 @@ def create_page(
                 (slug, title, title_norm, body, type, sources_json, new_seq),
             )
             page_id = cursor.lastrowid
+            assert page_id is not None  # fresh INSERT always yields a rowid
 
             conn.execute(
                 "INSERT INTO revisions "
@@ -1005,6 +1046,7 @@ def create_page(
             _sync_tags(conn, page_id, tags)
             _rebuild_derived_links(conn, page_id, body)
             _sync_page_chunks(conn, page_id, body)
+            _sync_sections(conn, page_id, body)
             _resolve_back_links(conn, page_id, slug)
 
             conn.commit()
@@ -1024,6 +1066,66 @@ def create_page(
     return get_page(slug)
 
 
+# Body-replacement gate thresholds. An LLM asked to re-emit a long page and
+# running low on context will summarize, truncate, or send a placeholder
+# ("SEE_PREVIOUS", rev 378 on the benchmark ledger) instead of the full text.
+# Whole-body updates that shrink dramatically or drop most sections are the
+# signature of that failure — reject them and teach the correct path.
+_GATE_MIN_OLD_CHARS = 1500     # pages smaller than this are exempt
+_GATE_SHRINK_FLOOR = 0.25      # new body < 25% of old => suspicious
+_GATE_SECTION_FLOOR = 0.5      # named sections dropping below half => suspicious
+_GATE_MIN_NAMED_SECTIONS = 3   # need this many before section-loss can trigger
+
+
+def _enforce_body_gate(*, old_body: str, new_body: str, slug: str) -> None:
+    """Reject whole-body updates that look like summarization/placeholder writes.
+
+    Exempt paths: update_section (surgical by construction), admin_restore
+    (restores known-good history), force=true (explicit human override).
+    """
+    old_len = len(old_body)
+    if old_len < _GATE_MIN_OLD_CHARS:
+        return
+    new_len = len(new_body)
+    old_parsed = sections.parse_sections(old_body)
+    new_parsed = sections.parse_sections(new_body)
+    old_named = sum(1 for s in old_parsed if s["heading"] is not None)
+    new_named = sum(1 for s in new_parsed if s["heading"] is not None)
+
+    reasons = []
+    if new_len < _GATE_SHRINK_FLOOR * old_len:
+        reasons.append(
+            f"new body is {new_len} chars — under {_GATE_SHRINK_FLOOR:.0%} of "
+            f"the current {old_len} (shrink floor)"
+        )
+    if (
+        old_named >= _GATE_MIN_NAMED_SECTIONS
+        and new_named < _GATE_SECTION_FLOOR * old_named
+    ):
+        reasons.append(
+            f"named section count drops {old_named} -> {new_named} "
+            f"(floor: {_GATE_SECTION_FLOOR:.0%} of current)"
+        )
+    if not reasons:
+        return
+
+    raise ValidationError(
+        f"update rejected for {slug!r}: {'; '.join(reasons)}. "
+        "This usually means the body was summarized or a placeholder was "
+        "sent instead of the full page. For a targeted edit use "
+        "wiki_write(action='update_section', slug=..., section_id=..., "
+        "content=...) — current section ids are listed in wiki_read's "
+        "section_ids field. To replace the whole page anyway, retry with "
+        "force=true.",
+        details={
+            "old_chars": old_len,
+            "new_chars": new_len,
+            "old_named_sections": old_named,
+            "new_named_sections": new_named,
+        },
+    )
+
+
 def update_page(
     *,
     slug: str,
@@ -1038,6 +1140,7 @@ def update_page(
     changed_by: str | None = None,
     client: str | None = None,
     source_markdown: bool = False,
+    _gate_exempt: bool = False,
 ) -> dict:
     """Update a page. Returns the updated page dict.
 
@@ -1096,9 +1199,17 @@ def update_page(
 
         # The dedup gate is a create-only check. Body updates don't gate on
         # duplicates — an entity page can legitimately grow similar to another
-        # if the user is intentionally merging. (force is accepted for signature
-        # parity; ignored here.)
-        del force
+        # if the user is intentionally merging.
+        #
+        # The BODY gate is the update-only inverse (see _enforce_body_gate):
+        # a whole-body write that collapses the page is the placeholder/
+        # summarization failure signature, not intent. update_section and
+        # admin_restore pass _gate_exempt=True; agents override with force.
+        if body_changed and not (_gate_exempt or force):
+            assert body is not None  # body_changed implies body is not None
+            _enforce_body_gate(
+                old_body=page["body"], new_body=body, slug=page["slug"]
+            )
 
         # No-op early return: if the caller didn't actually change anything,
         # skip the write transaction entirely — no seq bump, no revision row,
@@ -1159,8 +1270,10 @@ def update_page(
             _sync_tags(conn, page_id, tags)
 
         if body_changed:
+            assert body is not None  # body_changed implies body is not None
             _rebuild_derived_links(conn, page_id, body)
             _sync_page_chunks(conn, page_id, body)
+            _sync_sections(conn, page_id, body)
 
         # Revision body = POST-change body (schema "body sync convention").
         # `verified_at` lives on `pages`, not `revisions` — already written above
@@ -1226,6 +1339,10 @@ def update_section(
         body=new_body,
         changed_by=changed_by,
         client=client,
+        # update_section is the blessed surgical path: the splice only ever
+        # replaces one section's content, so the body-collapse signature the
+        # gate hunts for cannot occur through it.
+        _gate_exempt=True,
     )
 
 
@@ -1568,6 +1685,19 @@ def get_page(
         ).fetchone()
         if first_rev is not None:
             result["created_at"] = first_rev["changed_at"]
+
+        # Section map: the read side of the section-addressed edit loop.
+        # Agents read these ids, write back to them via
+        # wiki_write(action='update_section'); nobody re-derives ids from
+        # heading text by hand.
+        result["section_ids"] = [
+            r["section_id"]
+            for r in conn.execute(
+                "SELECT section_id FROM sections WHERE page_id = ? "
+                "ORDER BY ordinal",
+                (page_id,),
+            )
+        ]
 
         if redirected_from is not None:
             result["redirected_from"] = redirected_from
@@ -2097,6 +2227,10 @@ def admin_restore(
         )
         _rebuild_derived_links(conn, page_id, old["body"])
         _sync_page_chunks(conn, page_id, old["body"])
+        # Restores are exempt from the body gate by construction (the body
+        # comes from known-good revision history, not from an agent's
+        # re-emission) and rebuild the projection to match.
+        _sync_sections(conn, page_id, old["body"])
         cursor = conn.execute(
             "INSERT INTO revisions "
             "(page_id, body, change_type, changed_by, client, change_summary) "

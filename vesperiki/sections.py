@@ -137,8 +137,16 @@ def replace_section(body: str, section_id: str, new_content: str) -> str:
     ranges = _section_line_ranges(lines)
 
     target: tuple[int, int, str | None] | None = None
+    counts: dict[str, int] = {}
     for start, end, heading in ranges:
         sid = "intro" if heading is None else slugify(heading)
+        # Mirror assign_ids(): duplicates get ordinal suffixes, so both
+        # "summary" (first) and "summary-2" (second) are addressable even
+        # though the raw headings are identical.
+        n = counts.get(sid, 0) + 1
+        counts[sid] = n
+        if n > 1:
+            sid = f"{sid}-{n}"
         if sid == section_id:
             target = (start, end, heading)
             break

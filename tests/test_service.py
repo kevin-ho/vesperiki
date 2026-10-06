@@ -1369,3 +1369,110 @@ def test_correction_cascades_on_page_purge(tmp_path: Path) -> None:
     service.create_correction(page_slug="fox", selected_text="teh")
     service.delete_page(slug="fox", purge=True)
     assert service.list_corrections() == []
+
+
+# ---------------------------------------------------------------------------
+# Section projection sync + whole-body write gate (the SEE_PREVIOUS guard)
+# ---------------------------------------------------------------------------
+
+_BIG_BODY = (
+    "Intro line for a big page.\n"
+    "## Alpha\n" + ("alpha content line\n" * 30) +
+    "## Beta\n" + ("beta content line\n" * 30) +
+    "## Gamma\n" + ("gamma content line\n" * 30)
+)  # ~1.8k chars, intro + 3 named sections — above the gate floor
+assert len(_BIG_BODY) > 1500
+
+
+def _sections_rows(slug: str) -> list:
+    with vdb.connection(service._require_db_path()) as conn:
+        return conn.execute(
+            "SELECT s.ordinal, s.section_id, s.heading, s.body FROM sections s "
+            "JOIN pages p ON p.id = s.page_id WHERE p.slug = ? "
+            "ORDER BY ordinal",
+            (slug,),
+        ).fetchall()
+
+
+def test_create_page_syncs_sections() -> None:
+    service.create_page(
+        slug="s-page",
+        title="S Page",
+        body="intro text\n## Summary\nfirst summary\n## Summary\nsecond summary\n",
+    )
+    rows = _sections_rows("s-page")
+    assert [(r["ordinal"], r["section_id"]) for r in rows] == [
+        (0, "intro"), (1, "summary"), (2, "summary-2"),
+    ]
+    assert rows[0]["heading"] is None
+    assert rows[1]["heading"] == "Summary"
+    assert rows[1]["body"] == "first summary"
+    assert rows[2]["body"] == "second summary\n"  # final section keeps EOF newline
+
+
+def test_update_page_resyncs_sections() -> None:
+    service.create_page(slug="u-page", title="U", body="old\n## One\nc1\n")
+    service.update_page(slug="u-page", body="new\n## Two\nc2\n## Three\nc3\n")
+    rows = _sections_rows("u-page")
+    assert [r["section_id"] for r in rows] == ["intro", "two", "three"]
+    assert rows[0]["body"] == "new"  # no trailing \n: heading ends the line after
+
+
+def test_purge_page_cascades_sections() -> None:
+    service.create_page(slug="dead", title="D", body="x\n## A\na\n")
+    service.delete_page(slug="dead", purge=True)
+    assert _sections_rows("dead") == []
+
+
+def test_get_page_includes_section_ids() -> None:
+    service.create_page(slug="map-page", title="M", body="intro\n## B\nb\n## A\na\n")
+    g = service.get_page("map-page")
+    assert g["section_ids"] == ["intro", "b", "a"]
+
+
+def test_update_gate_rejects_placeholder_clobber() -> None:
+    """The SEE_PREVIOUS incident, as a regression test."""
+    service.create_page(slug="ledger", title="L", body=_BIG_BODY)
+    with pytest.raises(service.ValidationError) as excinfo:
+        service.update_page(slug="ledger", body="SEE_PREVIOUS")
+    msg = str(excinfo.value)
+    assert "update_section" in msg  # teaches the correct path
+    assert "force=true" in msg      # names the escape hatch
+    # The page is untouched.
+    assert service.get_page("ledger")["body"] == _BIG_BODY
+
+
+def test_update_gate_force_overrides() -> None:
+    service.create_page(slug="ledger", title="L", body=_BIG_BODY)
+    service.update_page(slug="ledger", body="deliberately emptied", force=True)
+    assert service.get_page("ledger")["body"] == "deliberately emptied"
+
+
+def test_update_gate_section_loss() -> None:
+    service.create_page(slug="ledger", title="L", body=_BIG_BODY)
+    smaller = (
+        "Intro line for a big page.\n## Alpha\n" + ("alpha content line\n" * 30)
+    )  # 3 named sections -> 1, but well above the shrink floor
+    assert len(smaller) > 0.25 * len(_BIG_BODY)  # shrink rule must NOT fire
+    with pytest.raises(service.ValidationError):
+        service.update_page(slug="ledger", body=smaller)
+
+
+def test_update_gate_allows_normal_growth() -> None:
+    service.create_page(slug="ledger", title="L", body=_BIG_BODY)
+    grown = _BIG_BODY + "## Delta\ndelta line\n"
+    service.update_page(slug="ledger", body=grown)  # no gate, no force
+    assert service.get_page("ledger")["section_ids"][-1] == "delta"
+
+
+def test_update_gate_ignores_small_pages() -> None:
+    service.create_page(slug="tiny", title="T", body="small body\n## A\na\n")
+    service.update_page(slug="tiny", body="tiny")  # under the size floor
+    assert service.get_page("tiny")["body"] == "tiny"
+
+
+def test_update_section_bypasses_gate() -> None:
+    service.create_page(slug="ledger", title="L", body=_BIG_BODY)
+    service.update_section(slug="ledger", section_id="beta", content="replaced")
+    g = service.get_page("ledger")
+    assert "replaced" in g["body"] and _BIG_BODY.split("## Beta\n")[1].split("##")[0].strip() not in g["body"]
