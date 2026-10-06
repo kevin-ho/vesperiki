@@ -367,6 +367,11 @@ export function makeSyncDriver(): SyncDriver {
         // future use (cache eviction → reseed).
         if (force) cursor = 0;
         const delta = await mod.sync(cursor);
+        // Re-assert any offline-queued favourite ops before applying the
+        // delta; the confirmed rows land in the WASM cache via the next
+        // /api/sync cycle. Fire-and-forget; never throws. The dynamic
+        // import avoids a favorites → data-source module cycle.
+        void (await import('./favorites')).flushPendingFavorites();
         await activeWasmSource.applyDelta(delta);
         // Record that a local copy exists so the offline selection
         // logic can decide between "read from cache" and "empty
