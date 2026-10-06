@@ -1507,3 +1507,30 @@ def test_sections_concatenation_is_lossless() -> None:
         for r in rows
     )
     assert rebuilt == body
+
+
+def test_update_section_create_missing_appends() -> None:
+    service.create_page(slug="grow", title="G", body="intro\n## One\n1\n")
+    r = service.update_section(
+        slug="grow", section_id="two", content="2\n",
+        heading="Two", create_missing=True,
+    )
+    assert r["section_ids"] == ["intro", "one", "two"]
+    body = r["body"]
+    assert body.endswith("## Two\n2\n")
+    assert "## Two" in body  # heading derived from the `heading` param
+
+
+def test_update_section_create_missing_requires_heading() -> None:
+    service.create_page(slug="grow2", title="G2", body="intro\n## One\n1\n")
+    with pytest.raises(service.ValidationError) as e:
+        service.update_section(
+            slug="grow2", section_id="two", content="2\n", create_missing=True,
+        )
+    assert "heading" in str(e.value)
+
+
+def test_update_section_missing_without_create_still_errors() -> None:
+    service.create_page(slug="grow3", title="G3", body="intro\n## One\n1\n")
+    with pytest.raises(service.ValidationError):
+        service.update_section(slug="grow3", section_id="nope", content="x\n")

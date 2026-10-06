@@ -1007,7 +1007,13 @@ def test_logging_one_stderr_line_per_call(
 
 
 def test_payload_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """tools/list payload stays within +300 chars of the 5,892 baseline."""
+    """tools/list payload stays within +300 chars of the baseline.
+
+    Re-baselined 2026-09-26 at 6,494: the section-addressed edit loop
+    (section_ids on read, collapse gate on update, create_missing append)
+    required ~600 chars of teaching docs on wiki_read/wiki_write — that
+    documentation IS the DX for agent callers (see build-landmines #11).
+    """
     monkeypatch.setenv("VESPERIKI_MODE", "full")
     tools = asyncio.run(mcp.list_tools())
     # The SDK serializes with exclude_none=True; baseline measured the same.
@@ -1016,11 +1022,7 @@ def test_payload_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     # Report the size so the audit trail records the actual delta.
     print(f"tools/list payload size = {len(payload)} chars")
-    assert len(payload) <= 6192
-
-
-    print(f"tools/list payload size = {len(payload)} chars")
-    assert len(payload) <= 6192
+    assert len(payload) <= 6794
 
 
 # ---------------------------------------------------------------------------
