@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-10-05
+
+### Added
+
+- **Server-side favourites with cross-device sync**: `page_favorites` table, `GET/PUT/DELETE /api/favorites` REST routes, favourites carried in the `/api/sync` delta, and `wiki_meta` favourites listing for agents. Star a page on one device, read it on any other after sync.
+- Favourites UI: star toggle on the page header, `/favorites` route sorted by last-updated, nav rail + mobile menu entries. Offline stars queue locally and flush on next sync (dedup, last-write-wins, partial-failure retry).
+- Section-addressed editing: `sections` table with collision-free ids, section projection kept in sync on every edit, MCP `update_section` with `create_missing` append, and a whole-body collapse gate that blocks accidental rewrites of large pages.
+- Client schema v3 (offline copy resyncs once on upgrade).
+
+### Fixed
+
+- Installed PWAs stuck on old builds: navigations are now network-first with offline cache fallback (was cache-first, which never revalidated), plus a cache-version bump to purge stale shells.
+- Footer squeezed into the 4rem desktop icon-rail grid column (now spans both columns).
+- Landscape support for the installed PWA (`orientation: any` in the manifest — wide tables read far better sideways).
+
 ## [0.2.0] - 2026-09-21
 
 ### Added
