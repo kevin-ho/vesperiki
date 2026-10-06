@@ -319,3 +319,48 @@ def test_replace_section_bare_id_still_first_match() -> None:
     body = "intro\n## Summary\nfirst\n## Summary\nsecond\n"
     out = sections.replace_section(body, "summary", "NEW\n")
     assert "## Summary\nNEW\n## Summary\nsecond\n" in out
+
+
+# ---------------------------------------------------------------------------
+# parse_sections_exact (storage projection: lossless spans)
+# ---------------------------------------------------------------------------
+
+def test_parse_sections_exact_round_trip() -> None:
+    body = (
+        "# Title\n"
+        "intro para\n\n"
+        "## Alpha\n"
+        "alpha line\n\n"
+        "## Beta\n\n"
+        "beta after blank\n"
+        "## Gamma\n"
+        "gamma\n"
+    )
+    rebuilt = "".join(
+        ("## " + s["heading"] + "\n" if s["heading"] is not None else "")
+        + s["content"]
+        for s in sections.parse_sections_exact(body)
+    )
+    assert rebuilt == body
+
+
+def test_parse_sections_exact_untterminated_body() -> None:
+    body = "intro\n## A\na"
+    rebuilt = "".join(
+        ("## " + s["heading"] + "\n" if s["heading"] is not None else "")
+        + s["content"]
+        for s in sections.parse_sections_exact(body)
+    )
+    assert rebuilt == body
+
+
+def test_parse_sections_exact_empty_body() -> None:
+    parsed = sections.parse_sections_exact("")
+    assert parsed == [{"id": "intro", "heading": None, "content": ""}]
+
+
+def test_parse_sections_exact_ids_match_plain_parser() -> None:
+    body = "intro\n## One\n1\n## One\n2\n"
+    plain = [s["id"] for s in sections.parse_sections(body)]
+    exact = [s["id"] for s in sections.parse_sections_exact(body)]
+    assert plain == exact == ["intro", "one", "one"]
