@@ -129,6 +129,16 @@ export function selectDataSource(input: SelectionInput): 'wasm' | 'http' {
 
 let activeSource: DataSource | null = null;
 let activeWasmSource: WasmDataSource | null = null;
+
+/**
+ * The active WASM source, if one has been booted, without triggering
+ * a boot. Read-only peek used by the PWA reload path: resetting the
+ * sync cursor must not lazily construct a DB just to zero it.
+ */
+export function peekActiveWasmSource(): WasmDataSource | null {
+  return activeWasmSource;
+}
+
 /**
  * Promise pin for the in-flight boot. While a WASM DB is being
  * loaded, two concurrent callers (e.g. a sync writer and a route

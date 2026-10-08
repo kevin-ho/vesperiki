@@ -192,4 +192,16 @@ describe('RootLayout app shell', () => {
     // replace it for mobile.
     expect(within(nav).getByRole('button', { name: /switch to (light|dark) theme/i })).toBeInTheDocument();
   });
+
+  it('offers the Reload app escape hatch in the dropdown menu and on the rail', async () => {
+    await withRouter();
+    // Rail button is always present (hidden on mobile via CSS, still in DOM).
+    expect(screen.getByTestId('rail-reload')).toBeInTheDocument();
+    const hamburger = screen.getByRole('button', { name: /open menu/i });
+    fireEvent.click(hamburger);
+    const nav = await screen.findByRole('navigation', { name: /main navigation/i });
+    // iOS installed PWAs have no reload affordance; this button is
+    // the contract that guarantees one exists in the menu.
+    expect(within(nav).getByTestId('menu-reload')).toBeInTheDocument();
+  });
 });

@@ -520,6 +520,16 @@ export class WasmDataSource {
     });
   }
 
+  /**
+   * Force the next sync to be a full re-pull: zero the delta cursor.
+   * Used by the PWA "Reload app" escape hatch to heal a stale or
+   * corrupted local copy (the whole-table refreshes in applyDelta
+   * make a since-0 sync self-consistent). Idempotent.
+   */
+  async resetSyncCursor(): Promise<void> {
+    await this.db.run("UPDATE meta SET value = '0' WHERE key = 'cursor'", []);
+  }
+
   /** Snapshot the current status for the footer indicator. */
   async status(): Promise<WasmStatus> {
     const cursor = await this.getMeta('cursor');

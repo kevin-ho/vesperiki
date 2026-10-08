@@ -2,6 +2,7 @@ import { Link, Outlet, createRootRoute, useRouterState, useNavigate } from '@tan
 import { Button, ToggleButton, SearchField, Form, Input } from 'react-aria-components';
 import { useEffect, useState, useRef } from 'react';
 import { useOfflineStatus } from '../lib/use-offline-status';
+import { reloadApp } from '../lib/reload-app';
 import { relativeTime } from '../lib/format';
 
 export const Route = createRootRoute({
@@ -25,6 +26,25 @@ interface RailLink {
   label: string;
   isActive: (pathname: string) => boolean;
   icon: () => React.ReactNode;
+}
+
+function ReloadIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </svg>
+  );
 }
 
 function HomeIcon() {
@@ -304,6 +324,15 @@ export function RootLayout() {
           >
             {dark ? <SunIcon /> : <MoonIcon />}
           </Button>
+          <Button
+            type="button"
+            onPress={() => void reloadApp()}
+            aria-label="Reload app: clears cached shell and forces a full offline re-sync"
+            data-testid="rail-reload"
+            className="focus-ring inline-flex min-h-11 min-w-11 items-center justify-center border-2 border-border bg-surface"
+          >
+            <ReloadIcon />
+          </Button>
         </div>
       </aside>
 
@@ -447,6 +476,15 @@ export function RootLayout() {
               >
                 {dark ? '☼ Light mode' : '☾ Dark mode'}
               </ToggleButton>
+              <Button
+                type="button"
+                aria-label="Reload app: clears cached shell and forces a full offline re-sync"
+                onPress={() => void reloadApp()}
+                data-testid="menu-reload"
+                className="focus-ring inline-flex min-h-11 items-center px-3 py-3 font-mono text-xs font-medium uppercase"
+              >
+                ⟳ Reload app
+              </Button>
             </nav>
           )}
         </div>
