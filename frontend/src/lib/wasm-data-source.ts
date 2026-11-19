@@ -507,10 +507,19 @@ export class WasmDataSource {
           await this.ftsDelete(slug);
         }
       }
-      // Cursor and timestamps are written LAST so a half-applied
-      // delta isn't recorded as a successful sync.
+      // Cursor and timestamps are written LAST inside the transaction
+      // so a half-applied delta isn't recorded as a successful sync.
+      // Persist the RESUME cursor, not the global head: when the page
+      // stream was truncated, `next_cursor` is the seq of the last
+      // DELIVERED page, so the next sync resumes from there and
+      // re-delivers only what is genuinely new. Persisting the head
+      // instead would permanently skip every page stamped after a
+      // truncated chunk (the 2026-11-18 incident: seq 945 invisible
+      // on every device). Caught-up chunks carry `next_cursor: null`
+      // and older servers omit it (undefined); both fall back to the
+      // head, exactly the pre-pagination behavior.
       await this.db.run('UPDATE meta SET value = ? WHERE key = ?', [
-        String(delta.cursor),
+        String(delta.next_cursor ?? delta.cursor),
         'cursor',
       ]);
       await this.db.run('UPDATE meta SET value = ? WHERE key = ?', [

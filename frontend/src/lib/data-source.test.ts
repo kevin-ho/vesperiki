@@ -415,6 +415,109 @@ describe('sync driver notifications', () => {
 });
 
 /**
+ * Paginated-delta contract: the server caps each /api/sync delta at
+ * `limit` pages and reports `next_cursor` (the last DELIVERED page's
+ * seq) while the stream is truncated, null when caught up. The sync
+ * driver must follow `next_cursor` until caught up — the 2026-11-18
+ * incident was a page at seq 945 silently lost because the client
+ * never followed past the first chunk. Runs against the real factory
+ * + real in-memory WASM DB, stubbing `fetch` only; the `since` value
+ * in the request URL IS the mod.sync argument under test.
+ */
+describe('sync driver pagination', () => {
+  beforeEach(() => {
+    resetDataSource();
+    localStorage.clear();
+    // Force the WASM path so the driver has an active source.
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      get: () => true,
+    });
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      get: () => true,
+    });
+  });
+
+  afterEach(() => {
+    resetDataSource();
+    vi.unstubAllGlobals();
+    delete (window as { isSecureContext?: boolean }).isSecureContext;
+    delete (navigator as { onLine?: boolean }).onLine;
+    localStorage.clear();
+  });
+
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+
+  /** The `since` values the driver requested, in call order. */
+  const syncSinceCalls = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((url) => url.includes('/api/sync'))
+      .map((url) => Number(new URL(url, 'http://localhost').searchParams.get('since')));
+
+  it('follows next_cursor across chunks until caught up', async () => {
+    await getDataSource();
+    // Since 0: the backlog is truncated — deliver pages up to seq 10
+    // (server head has already moved to 25; pages 11..25 are still
+    // stamped). Since 10: the rest, caught up (next_cursor null).
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (!url.pathname.includes('/api/sync')) return json({});
+      const since = Number(url.searchParams.get('since'));
+      return since === 0
+        ? json({ cursor: 25, next_cursor: 10, pages: [], tombstones: [], links: [], page_tags: [], tags: [], aliases: [] })
+        : json({ cursor: 25, next_cursor: null, pages: [], tombstones: [], links: [], page_tags: [], tags: [], aliases: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const driver = makeSyncDriver();
+    try {
+      await expect(driver.sync()).resolves.toBeUndefined();
+      // One mod.sync per chunk: 0, then the continuation cursor 10.
+      expect(syncSinceCalls(fetchMock)).toEqual([0, 10]);
+      // Caught-up chunk landed in the DB (last applied chunk's
+      // next_cursor is null → the head is persisted).
+      expect((await driver.status())?.cursor).toBe(25);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('caps the chunk loop against a non-advancing or endless server', async () => {
+    await getDataSource();
+    // Pathological server: every chunk claims there is more —
+    // next_cursor is always one past the requested since. The loop
+    // must stop at MAX_SYNC_CHUNKS and resolve, not hang.
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (!url.pathname.includes('/api/sync')) return json({});
+      const since = Number(url.searchParams.get('since'));
+      return json({ cursor: since + 100, next_cursor: since + 1, pages: [], tombstones: [], links: [], page_tags: [], tags: [], aliases: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const driver = makeSyncDriver();
+    try {
+      await expect(driver.sync()).resolves.toBeUndefined();
+      // First chunk (since 0) + 24 continuations = the cap.
+      expect(syncSinceCalls(fetchMock)).toHaveLength(25);
+      // Each step advanced by exactly one: 0, 1, ..., 24.
+      expect(syncSinceCalls(fetchMock)[24]).toBe(24);
+      // Resolved with ok even though the backlog was never drained
+      // (partial application is still a successful sync — the next
+      // sync resumes from the last applied chunk).
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/**
  * Cold-start race fix: two concurrent callers (e.g. a sync writer
  * and a route reader firing in the same tick) must share ONE
  * sqlite instance. Before the fix, both would see

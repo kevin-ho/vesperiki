@@ -378,11 +378,32 @@ export function makeSyncDriver(): SyncDriver {
         if (force) cursor = 0;
         const delta = await mod.sync(cursor);
         // Re-assert any offline-queued favourite ops before applying the
-        // delta; the confirmed rows land in the WASM cache via the next
-        // /api/sync cycle. Fire-and-forget; never throws. The dynamic
-        // import avoids a favorites → data-source module cycle.
+        // first chunk; the confirmed rows land in the WASM cache via the
+        // whole-table favourites refresh on the next /api/sync cycle.
+        // Fire-and-forget; never throws. The dynamic import avoids a
+        // favorites → data-source module cycle.
         void (await import('./favorites')).flushPendingFavorites();
-        await activeWasmSource.applyDelta(delta);
+        // The server caps each delta at `limit` pages, so a large
+        // backlog arrives as a run of chunks. Follow `next_cursor` (the
+        // last delivered page's seq — never the global head, which would
+        // skip every page stamped after a truncated chunk) until the
+        // server reports caught-up. Each chunk's applyDelta writes its
+        // resume cursor last inside a transaction, so a failure mid-run
+        // leaves the DB at the last fully-applied chunk — the next sync
+        // resumes from there and re-delivers nothing it already applied.
+        // MAX_SYNC_CHUNKS bounds a pathological server (25 x 200 = 5000
+        // pages per sync; a real backlog drains well within that).
+        const MAX_SYNC_CHUNKS = 25;
+        let since = cursor;
+        let pending: SyncDelta | null = delta;
+        for (let chunk = 0; chunk < MAX_SYNC_CHUNKS; chunk++) {
+          const d = pending ?? (await mod.sync(since));
+          pending = null;
+          await activeWasmSource.applyDelta(d);
+          if (d.next_cursor == null) break; // caught up (or old server)
+          if (d.next_cursor <= since) break; // defensive: no forward progress
+          since = d.next_cursor;
+        }
         // Record that a local copy exists so the offline selection
         // logic can decide between "read from cache" and "empty
         // state" next cold start. localStorage survives reloads and

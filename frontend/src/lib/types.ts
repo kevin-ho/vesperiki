@@ -83,6 +83,16 @@ export interface Graph {
 
 export interface SyncDelta {
   cursor: number;
+  /**
+   * Continuation cursor for paginated deltas: the seq of the last page
+   * delivered when the server's page stream was truncated at its limit,
+   * or null when the client is caught up. Resume point for the next
+   * /api/sync call — never the global `cursor` head, which would skip
+   * every page stamped after a truncated chunk (the 2026-11-18
+   * data-loss incident). Optional: servers predating the field omit it
+   * and clients fall back to `cursor` (legacy behavior).
+   */
+  next_cursor?: number | null;
   pages: Page[];
   tombstones: { slug: string; seq: number; deleted_at: string }[];
   links: unknown[];

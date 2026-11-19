@@ -708,6 +708,49 @@ describe('applyDelta', () => {
     expect(page?.title).toBe('Resurrected');
   });
 
+  it('persists next_cursor when the delta is truncated', async () => {
+    // The 2026-11-18 incident in miniature: the server's page stream
+    // was truncated at its limit, delivering pages up to seq 944 while
+    // the global head sat at 945. The persisted cursor must be the
+    // last DELIVERED page's seq so the next sync resumes at 944 and
+    // the page at seq 945 gets delivered — persisting the head would
+    // skip it forever.
+    const delta = baseDelta({
+      cursor: 945,
+      next_cursor: 944,
+      pages: [basePage({ slug: 'alpha', seq: 944 })],
+    });
+    await source.applyDelta(delta);
+    expect((await source.status()).cursor).toBe(944);
+  });
+
+  it('persists the head when caught up', async () => {
+    // next_cursor null means the stream was not truncated — the
+    // client is at the head. Persist the head, exactly the legacy
+    // behavior.
+    const delta = baseDelta({
+      cursor: 945,
+      next_cursor: null,
+      pages: [basePage({ slug: 'alpha', seq: 945 })],
+    });
+    await source.applyDelta(delta);
+    expect((await source.status()).cursor).toBe(945);
+  });
+
+  it('persists the head when the server omits next_cursor (old server)', async () => {
+    // Pre-pagination servers omit the field entirely (undefined,
+    // not null) — the `??` fallback must still land on the head.
+    const delta = baseDelta({
+      cursor: 945,
+      pages: [basePage({ slug: 'alpha', seq: 945 })],
+    });
+    // baseDelta never adds next_cursor; guard against a future
+    // default leaking in.
+    expect('next_cursor' in delta).toBe(false);
+    await source.applyDelta(delta);
+    expect((await source.status()).cursor).toBe(945);
+  });
+
   it('rolls back the whole delta when an inner write fails', async () => {
     const setup = baseDelta({
       cursor: 9,
