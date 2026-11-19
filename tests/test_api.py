@@ -522,6 +522,60 @@ def test_sync_pagination(client: TestClient) -> None:
     assert data["next_cursor"] is not None
 
 
+def test_sync_pagination_delivers_all_pages_across_chunks(
+    client: TestClient,
+) -> None:
+    """Following next_cursor across a truncated sync delivers every page.
+
+    Regression guard for the 2026-11-18 incident: next_cursor used to be
+    the global change-seq head, so a page created exactly at that head was
+    skipped by `WHERE seq > ?` and lost on every device, forever. With the
+    fix, next_cursor is the last DELIVERED page's seq, so a strict > resume
+    starts one past the last page this client got.
+    """
+    slugs = [f"p{i:02d}" for i in range(25)]
+    for slug in slugs:
+        client.put(f"/api/pages/{slug}", json={"title": slug, "body": "x"})
+
+    first = client.get("/api/sync?since=0&limit=20").json()
+    assert len(first["pages"]) == 20
+    assert first["next_cursor"] is not None
+    # The page stream is ORDER BY seq ASC, so the resume point is the
+    # last row's own seq — not the global head.
+    assert first["next_cursor"] == first["pages"][-1]["seq"]
+
+    second = client.get(f"/api/sync?since={first['next_cursor']}").json()
+    got = {p["slug"] for p in first["pages"]} | {p["slug"] for p in second["pages"]}
+    assert len(second["pages"]) == 5
+    assert got == set(slugs)  # union is exactly the 25 created pages
+    assert second["next_cursor"] is None  # caught up
+
+
+def test_sync_boundary_page_delivered_in_second_chunk(
+    client: TestClient,
+) -> None:
+    """A page created just past the 20-page window is never skipped.
+
+    This is the exact shape of the `ha-voice-decision-model-experiment`
+    incident: a page at the first seq beyond the truncated first chunk
+    must surface in the second chunk, not vanish between `WHERE seq > ?`
+    windows. Slugs are derived from creation order (last created = first
+    seq past the window), not assumed absolute values.
+    """
+    slugs = [f"p{i:02d}" for i in range(21)]
+    for slug in slugs:
+        client.put(f"/api/pages/{slug}", json={"title": slug, "body": "x"})
+
+    first = client.get("/api/sync?since=0&limit=20").json()
+    assert len(first["pages"]) == 20
+    boundary_slug = slugs[-1]  # created 21st, so its seq is past the window
+    first_slugs = {p["slug"] for p in first["pages"]}
+    assert boundary_slug not in first_slugs
+
+    second = client.get(f"/api/sync?since={first['next_cursor']}").json()
+    assert boundary_slug in {p["slug"] for p in second["pages"]}
+
+
 def test_sync_excludes_deprecated_pages(client: TestClient) -> None:
     """Soft-deleted pages never ride along in sync deltas.
 

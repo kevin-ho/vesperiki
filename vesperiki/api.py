@@ -64,9 +64,12 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 def _sync_delta(path: str, since: int, limit: int) -> dict[str, Any]:
     """Build a sync response shape from the database.
 
-    Order in this function matters: cursor is read AFTER the deltas, so
-    it reflects what the client has just received plus any in-flight
-    commits.
+    Order in this function matters: the cursor (global change-seq head)
+    is read BEFORE the delta queries, so a commit landing while the delta
+    is being built gets a seq ABOVE the returned cursor and is
+    re-delivered on the next sync. The reverse order would count an
+    in-flight commit in the cursor without it appearing in the delta —
+    silent loss.
     """
     with db.connection(path) as conn:
         cursor = conn.execute(
@@ -159,7 +162,15 @@ def _sync_delta(path: str, since: int, limit: int) -> dict[str, Any]:
             ).fetchall()
         ]
 
-    next_cursor = cursor if len(pages) == limit else None
+    # When the page stream is truncated (len == limit), next_cursor must be
+    # the last DELIVERED page's seq, not the global head. Each seq increment
+    # stamps exactly one page row (service.py write transactions) and the
+    # stream is ORDER BY seq ASC, so a strict `WHERE seq > ?` resume starts
+    # exactly one past what this client received. The global head was the
+    # incident: a page created at seq 945 with head 945 matched
+    # `WHERE seq > 945` never — silently lost on every device, forever.
+    # When not truncated the client is caught up (head is in `cursor`).
+    next_cursor = pages[-1]["seq"] if pages and len(pages) == limit else None
     return {
         "cursor": cursor,
         "next_cursor": next_cursor,
