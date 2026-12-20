@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/kevin-ho/vesperiki/actions/workflows/ci.yml/badge.svg)](https://github.com/kevin-ho/vesperiki/actions/workflows/ci.yml)
 [![Coverage](https://codecov.io/gh/kevin-ho/vesperiki/graph/badge.svg)](https://codecov.io/gh/kevin-ho/vesperiki)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 **The wiki that AI maintains. The wiki that humans enjoy reading.**
 
@@ -272,4 +272,4 @@ the repo root and `pnpm test` in `frontend/`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MITNC-1.0 ("MIT + No Claude") — see [LICENSE](LICENSE). Source-available, not OSI open source; Anthropic PBC and its affiliates are expressly excluded from all rights.
